@@ -114,7 +114,7 @@ dsh plugin --profile <profile> add @tigaly/dsh-whale-pod@latest
 dsh --profile <profile> --dump-config   # 应只有一条：id: agy-swarm / name: @tigaly/dsh-whale-pod
 ```
 
-- **宿主还在 0.2.x**：`@latest` 会被版本门禁直接拒绝（0.9.0 起只声明 `^0.3.0-rc.1`，插件不加载）。改用兼容线 `@legacy`（0.8.15）：`dsh plugin --profile <profile> add @tigaly/dsh-whale-pod@legacy`。
+- **宿主还在 0.2.x**：`@latest` 会被版本门禁直接拒绝（0.9.x 只声明 `^0.3.0-rc.1 || ^0.4.0-rc.1`，插件不加载）。改用兼容线 `@legacy`（0.8.15）：`dsh plugin --profile <profile> add @tigaly/dsh-whale-pod@legacy`。
 - **本机 registry 是华为镜像**（只读、通常滞后一两个版本）：显式走官方源 `--registry=https://registry.npmjs.org`。
 - **装本地 tgz**：在源码检出里 `npm pack --ignore-scripts`，再 `dsh plugin --profile <profile> add ./tigaly-dsh-whale-pod-<版本>.tgz`。
 - **卸载**：`dsh plugin --profile <profile> remove @tigaly/dsh-whale-pod`。
@@ -125,11 +125,12 @@ dsh --profile <profile> --dump-config   # 应只有一条：id: agy-swarm / name
 
 ## 版本与宿主对照
 
-插件按宿主大版本分两条线，互不覆盖：`latest` 只收 0.3.x，`legacy` 只收 0.2.x。装错不会被「静默降级」——`engines.dsh` 不匹配时插件直接不加载，`plugin_manager list_bundles` 里报 `error.code = incompatible-version`，该插件行没有任何 rows。
+插件按宿主大版本分两条线，互不覆盖：`latest` 收 0.3.x 与 0.4.x，`legacy` 只收 0.2.x。装错不会被「静默降级」——`engines.dsh` 不匹配时插件直接不加载，`plugin_manager list_bundles` 里报 `error.code = incompatible-version`，该插件行没有任何 rows。
 
 | 宿主 DSH 版本 | 插件版本 | 安装命令 | 声明的 `engines.dsh` |
 | --- | --- | --- | --- |
-| 0.3.x（自 `0.3.0-rc.1`） | 0.9.x | `@latest` | `^0.3.0-rc.1` |
+| 0.4.x（自 `0.4.0-rc.1`） | 0.9.66+ | `@latest` | `^0.3.0-rc.1 \|\| ^0.4.0-rc.1` |
+| 0.3.x（自 `0.3.0-rc.1`） | 0.9.x | `@latest` | `^0.3.0-rc.1 \|\| ^0.4.0-rc.1` |
 | `0.3.0-alpha.1` | 无 | — | 先升级到 `0.3.0-rc.1`，再装 `@latest` |
 | `0.2.2-rc.2` ~ `rc.5`、`0.2.3-alpha.4` | **0.8.15** | `@legacy` | `^0.2.2-rc.2 \|\| ^0.2.3-alpha.4` |
 | `0.2.2-rc.1` 及更早 | 无 | — | 依赖的宿主 API 尚不存在，请先升级宿主 |
@@ -146,7 +147,7 @@ dsh --profile <profile> --dump-config   # 应只有一条：id: agy-swarm / name
 - 报告合并受安静窗口约束：有 worker 长时间不落定时，已完成报告最迟在 `quietMs`（默认 30 秒）后仍会被投递，不会无限滞留。
 - 自动建队失败（如模型不在该 Provider 目录）只写宿主日志，不打断当前对话。
 - 会并行修改文件的轮次需要 Git 仓库；纯问答、调研或只读分析不受限。
-- 声明支持 DSH `^0.3.0-rc.1`（0.3.x 全系列，含 0.3.0 预发布）。0.9.0 起不再由本线支持 0.2.x：`engines.dsh` 会明确拒绝，0.2.x 用户请装 `@legacy`（0.8.15）。本版的真实 Host、Web、Provider 和模型结果必须按 [异机验收](TESTING.md) 记录；源码测试结果不代表真机验收。
+- 声明支持 DSH `^0.3.0-rc.1 || ^0.4.0-rc.1`（0.3.x 全系列含 0.3.0 预发布，以及 0.4.0-rc.1 起的 0.4.x）。0.9.0 起不再由本线支持 0.2.x：`engines.dsh` 会明确拒绝，0.2.x 用户请装 `@legacy`（0.8.15）。本版的真实 Host、Web、Provider 和模型结果必须按 [异机验收](TESTING.md) 记录；源码测试结果不代表真机验收。
 
 ## 文档
 
