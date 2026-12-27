@@ -2,6 +2,16 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 0.9.67 · 2026-12-27 · 正式版
+
+**设置入口迁入插件页：`插件 → 鲸群 → 设置`（插件页默认「设置」页签）。**
+
+- Client 不再注册 `settings.section` / `settings.section.icon`，全局设置侧栏不再有「鲸群」入口；改为注册 `plugins.bundle.config`，以 npm 包名 `@tigaly/dsh-whale-pod` 为 key、locale 为插件命名空间 `dsh-whale-pod`，组件仍是同一个 `SettingsPage`。
+- `package.json` 的 `dsh.client.inject` 新增 `@deepseek-ai/dsh-client-ui-plugin-manager`，保留 `@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-api-remotes`。
+- `SettingsPage` 删除自带的整页标题与简介（`.agy-settings-head` 及其中的 `agy-settings-title` / `agy-settings-intro`），改由插件页 hero 提供标题与描述；所有卡片、字段、校验、保存条、dirty 草稿恢复与保存后焦点逻辑保持不变。删除只服务旧图标的 `SettingsIcon`，并清理不再引用的 `settings.title` / `settings.intro` / `settings.tab` 文案键。
+- 测试同步：无右栏服务时注册数 7→6、右栏服务齐备时 12→11；验证 `plugins.bundle.config` 的 key/locale/组件并反向断言无 `settings.section` / `settings.section.icon` 注册与源码残留；新增 package.json inject 用例；设置页渲染用例断言树中不再有重复页头，同时全局开关与建队器仍在。测试 481→**482**（`npm run test:browser` 真实 Edge 43 条全过）。
+- 配置 schema、存储键、remote 协议与 Host 端逻辑均未改动；版本 0.9.66 → 0.9.67。
+
 ## 0.9.66 · 2026-12-27 · 正式版
 
 **适配 DSH 0.4.0-rc.1：`engines.dsh` 放宽为 `^0.3.0-rc.1 || ^0.4.0-rc.1`。**

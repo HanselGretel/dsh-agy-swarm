@@ -1,6 +1,6 @@
 {
   "name": "@tigaly/dsh-whale-pod",
-  "version": "0.9.66",
+  "version": "0.9.67",
   "description": "Multi-agent collaboration plugin for DeepSeek Harness with role-specific subagents, task presets, per-role models and reasoning effort, and a visual discussion board.",
   "type": "module",
   "main": "./index.js",
@@ -65,7 +65,8 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-api-remotes"
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
       ]
     }
   },

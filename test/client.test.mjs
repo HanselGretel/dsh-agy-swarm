@@ -792,7 +792,7 @@ test('module registers settings and legacy slots without a DOM', () => {
   assert.equal(dictionaries.length, 1)
   assert.equal(dictionaries[0][0], NS)
   // 这个 ctx 没有右侧栏服务：按产品决定，整组「类型 + 正文 + 行/菜单入口」都不装。
-  assert.equal(registrations.length, 7)
+  assert.equal(registrations.length, 6)
   const bySlot = new Map()
   for (const item of registrations) {
     const entries = bySlot.get(item.injected) ?? []
@@ -803,11 +803,18 @@ test('module registers settings and legacy slots without a DOM', () => {
   assert.equal(bySlot.has('sidebar.right.pane.tab'), false, 'no pane body without the right sidebar')
   assert.equal(bySlot.has('sidebar.workspaces.session.row.action'), false, 'no row entry without the right sidebar')
   assert.equal(bySlot.has('sidebar.workspaces.session.menu.item'), false, 'no menu entry without the right sidebar')
-  assert.equal(only('settings.section').id, 'agy-swarm')
-  assert.equal(only('settings.section').order, 12)
-  assert.equal(only('settings.section').label(), 'settings.tab')
-  assert.equal(only('settings.section').locale, NS)
-  assert.equal(only('settings.section.icon').id, 'agy-swarm')
+  // 设置页改挂插件页默认「设置」页签：key 必须是 npm 包名，locale 用插件自己的命名空间。
+  const configSlot = only('plugins.bundle.config')
+  assert.ok(configSlot, 'the settings page is registered as the bundle config entry')
+  assert.equal(configSlot.key, '@tigaly/dsh-whale-pod')
+  assert.equal(configSlot.locale, NS)
+  assert.equal(bySlot.get('plugins.bundle.config').length, 1)
+  const configRegistration = registrations.find(item => item.injected === 'plugins.bundle.config')
+  assert.equal(configRegistration.registration.component.name, 'SettingsPage')
+  // 全局设置侧栏不再有鲸群入口，源码里也不该再残留这两个 slot 名。
+  assert.equal(bySlot.has('settings.section'), false, 'no global settings section entry')
+  assert.equal(bySlot.has('settings.section.icon'), false, 'no global settings section icon entry')
+  assert.doesNotMatch(source, /settings\.section/, 'the client source no longer references the global settings slots')
   assert.equal(bySlot.has('settings.plugins.tab'), false)
   // 主区不再有「鲸群」页签：入口只留右栏标签与会话行/菜单入口。
   assert.equal(bySlot.has('conversation.view'), false)
@@ -832,6 +839,16 @@ test('module registers settings and legacy slots without a DOM', () => {
   assert.equal(dockSlot.order, 20)
   assert.deepEqual(Object.keys(dockSlot.inject()), ['openWhale', 'resolveSessionId', 'getSessions'])
   assert.ok(registrations.every(item => typeof item.registration.component === 'function'))
+})
+
+test('package manifest injects the plugin manager page alongside conversation and remotes', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.name, '@tigaly/dsh-whale-pod')
+  const inject = pkg.dsh?.client?.inject
+  assert.ok(Array.isArray(inject), 'dsh.client.inject is a list')
+  for (const name of ['@deepseek-ai/dsh-client-ui-conversation', '@deepseek-ai/dsh-api-remotes', '@deepseek-ai/dsh-client-ui-plugin-manager']) {
+    assert.ok(inject.includes(name), `dsh.client.inject keeps ${name}`)
+  }
 })
 
 // ---- 右侧栏入口：只用真实宿主 props 验收，不塞假 selectView --------------------------
@@ -1016,8 +1033,8 @@ test('session-row entries work with the real Host owner props and never rely on 
   assert.equal(dismissed, 1)
   assert.equal(harness.values.get('agy-swarm:tab:session-A'), 'messages')
   assert.deepEqual(harness.calls.at(-1), ['openTab', 'agy-swarm'])
-  // 服务齐备时入口按原样注册：id/order/locale 不变，加上 conversation.input.dock 共 12 条。
-  assert.equal(harness.registrations.length, 12)
+  // 服务齐备时入口按原样注册：id/order/locale 不变，加上 conversation.input.dock 共 11 条。
+  assert.equal(harness.registrations.length, 11)
   for (const name of ['sidebar.workspaces.session.row.action', 'sidebar.workspaces.session.menu.item']) {
     const entries = harness.registrations.filter(item => item.name === name)
     assert.deepEqual(entries.map(item => item.descriptor.id), ['agy-swarm-overview', 'agy-swarm-messages'])
@@ -1130,13 +1147,14 @@ test('without the right-sidebar services the whole right-sidebar group stays unr
     assert.equal(harness.registrations.some(item => item.name === 'sidebar.workspaces.session.menu.item'), false, `no menu entry: ${label}`)
     assert.equal(harness.registrations.some(item => item.name === 'sidebar.right.pane.tab'), false, `no pane body: ${label}`)
     assert.equal(harness.tabTypes.length, 0, `no tab type: ${label}`)
-    // 设置页照常注册；主区「鲸群」页签本来就不再注册。
+    // 设置页照常作为插件页配置注册；主区「鲸群」页签本来就不再注册。
     assert.ok(!harness.registrations.some(item => item.name === 'conversation.view'), `no main view tab: ${label}`)
-    assert.ok(harness.registrations.some(item => item.name === 'settings.section'), `settings stays: ${label}`)
+    assert.ok(harness.registrations.some(item => item.name === 'plugins.bundle.config'), `settings stays: ${label}`)
+    assert.ok(!harness.registrations.some(item => item.name === 'settings.section' || item.name === 'settings.section.icon'), `no global settings entry: ${label}`)
     assert.equal(harness.registrations.filter(item => item.name === 'conversation.view').length, 0, `no tab: ${label}`)
   }
-  // 两个服务都缺时：只剩 7 条与右侧栏无关的注册（含 conversation.input.dock）。
-  assert.equal(createSidebarHarness({ sidebarRight: false, tabsAvailable: false }).registrations.length, 7)
+  // 两个服务都缺时：只剩 6 条与右侧栏无关的注册（含 conversation.input.dock）。
+  assert.equal(createSidebarHarness({ sidebarRight: false, tabsAvailable: false }).registrations.length, 6)
 })
 
 test('the conversation view tab is gone and nobody steers the View preference to it', () => {
@@ -2012,6 +2030,13 @@ test('settings team CTA is idempotent across repeated clicks and double clicks',
   }
   const ui = createSettingsHarness(remote)
   ui.render(); await ui.flush()
+  // 嵌进插件页后不再自带整页标题/简介（hero 与描述由插件页提供），核心控件仍须在场。
+  const classList = node => typeof node.props?.className === 'string' ? node.props.className.split(/\s+/) : []
+  assert.equal(ui.findAll(ui.tree, node => classList(node).includes('agy-settings-head')).length, 0, 'the plugin page supplies the hero header')
+  assert.equal(ui.findAll(ui.tree, node => classList(node).includes('agy-settings-title')).length, 0, 'no duplicate page title inside the settings block')
+  assert.equal(ui.findAll(ui.tree, node => classList(node).includes('agy-settings-intro')).length, 0, 'the plugin page supplies the description')
+  assert.equal(ui.findAll(ui.tree, node => node.props?.label === 'settings.autoAssign').length, 1, 'the global auto-assign switch stays')
+  assert.equal(ui.findAll(ui.tree, node => node.props?.['aria-label'] === 'settings.builder').length, 1, 'the team builder stays')
   ui.component('TaskTypePicker').props.onChange(['frontend'])
   ui.component('TemplatePicker').props.onChange('fullstack')
   ui.render()

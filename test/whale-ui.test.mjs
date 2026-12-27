@@ -30,11 +30,13 @@ async function sourceFiles() {
 }
 
 
-test('鲸群四页签 IA、计数徽标与设置父级顺序保持稳定', async () => {
+test('鲸群四页签 IA、计数徽标与插件页设置入口保持稳定', async () => {
   const source = await readFile(clientUrl, 'utf8');
   assert.match(source, /id: `overview`[\s\S]*id: `messages`[\s\S]*count: board\.posts\.length[\s\S]*id: `members`[\s\S]*count: board\.members\.length[\s\S]*id: `graph`/);
-  assert.match(source, /name: `settings\.section`, id: `agy-swarm`, order: 12/);
-  assert.match(source, /name: `settings\.section\.icon`, id: `agy-swarm`, order: 12/);
+  // 0.9.67：设置入口迁到插件页默认「设置」页签，不再注册全局设置侧栏。
+  assert.match(source, /name: `plugins\.bundle\.config`, key: PACKAGE, locale: NS/);
+  assert.doesNotMatch(source, /name: `settings\.section`, id: `agy-swarm`, order: 12/);
+  assert.doesNotMatch(source, /name: `settings\.section\.icon`, id: `agy-swarm`, order: 12/);
 });
 
 test('角色头像同会话稳定、协调者固定且成员变体覆盖十个角色', () => {

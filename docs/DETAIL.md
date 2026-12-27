@@ -15,7 +15,7 @@
 
 ### 3. Configuring task presets, models, and reasoning effort
 
-Open **Settings → Whale Pod** to tailor your multi-agent workflow:
+Open **Plugins → Whale Pod → Settings** to tailor your multi-agent workflow:
 
 - **Built-in and custom task presets**: Choose from six ready-made templates—**Lean delivery** (dev + test), **Full-stack team** (frontend + backend + test + review), **Frontend experience**, **Quality delivery** (with security review), **Docs and research**, and **Maintenance** (debug + refactor + test + review)—or build custom rules from 10 specialist roles matched by task types and trigger keywords.
 - **Per-role models and reasoning effort**: Set a shared team model or assign a dedicated **provider, model, and reasoning effort** to specific roles—for instance, pairing root-cause debugging or code review with a deep-reasoning model at high effort while keeping routine edits or documentation on a fast, lightweight model. Leave fields blank to inherit the current session or default subagent model.
