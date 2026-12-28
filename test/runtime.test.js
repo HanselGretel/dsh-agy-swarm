@@ -1747,3 +1747,42 @@ test('narrator 启动失败（preset 不可用）会暂停，而不是回退继�
   assert.match(narrator.fault, /preset unavailable/)
   assert.equal(byName(f.read(), 'fix-1').started, true, 'worker 不受影响')
 })
+
+test('暂停的 narrator 被新触发帖重新唤醒：普通帖仍然不打扰', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  await f.publish(plan(f.read(), { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const narrator = byName(f.read(), 'assistant')
+  assert.equal(narrator.started, true)
+  // 手工暂停（模拟 preset 启动失败 / 宿主中断耗尽后的状态）
+  f.rt.change(f.root, f.read().id, { update: [{ id: narrator.id, state: 'paused', fault: 'preset unavailable' }] })
+  assert.equal(f.read().members.find(m => m.id === narrator.id).state, 'paused')
+
+  // 只有普通闲聊帖（非触发帖）：不打扰暂停中的 narrator
+  await f.publish(message(f.read(), 'user', '闲聊，不打扰解读助理'))
+  assert.equal(f.read().members.find(m => m.id === narrator.id).state, 'paused',
+    '非触发帖不得唤醒暂停的 narrator')
+
+  // 新报告落板（to 是 verifier，不写 assistant 的名字）：narrator 回到 waiting 并合批投递
+  const worker = () => byName(f.read(), 'fix-1')
+  await f.publish({ update: [{ id: worker().id, cursor: worker().briefNo }] })
+  await f.publish(report(f.read(), worker(), 'implementation', worker().briefNo,
+    { changes: 'a.js', checks: [{ command: 'node -e 0', result: 'pass' }] }))
+  const current = f.read().members.find(m => m.id === narrator.id)
+  assert.equal(current.state, 'waiting', '触发帖把暂停的 narrator 拉回 waiting')
+  assert.equal(current.fault, '')
+  const last = f.sent.filter(item => item.id === narrator.id).at(-1)
+  assert.ok(last.text.includes('[report]'), '恢复后照常合批投递')
+  assert.ok(last.text.includes('闲聊，不打扰解读助理'), '中间普通帖也在批次里')
+})
+
+test('暂停的 worker 仍按原名规则唤醒（to 点名），narrator 规则不外溢', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  await f.publish(plan(f.read(), { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const worker = () => byName(f.read(), 'fix-1')
+  // worker 已启动并消费简报；暂停后，一封发给别人的简报不该唤醒它，点名帖才唤醒
+  await f.publish(plan(f.read(), { workers: [{ name: 'fix-2', brief: 'Second' }] }))
+  f.rt.change(f.root, f.read().id, { update: [{ id: worker().id, state: 'paused', fault: 'flaky' }] })
+  assert.equal(f.read().members.find(m => m.id === worker().id).state, 'paused', '别人的简报不唤醒暂停的 worker')
+  await f.publish(message(f.read(), 'user', '@fix-1 回来干活'))
+  assert.equal(f.read().members.find(m => m.id === worker().id).state, 'waiting', '点名帖照常唤醒暂停的 worker')
+})

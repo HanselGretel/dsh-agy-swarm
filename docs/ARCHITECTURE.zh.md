@@ -215,6 +215,8 @@ SwarmRuntime.startConfigured
 
 解读助理（`narrator`，固定名 `@assistant`）例外：它按「触发帖」合批消费——cursor 之后直到**最后一个触发帖**的全部帖子（含中间普通帖）一次送达；触发帖为 `brief / report / review`、退休通知或显式 `@assistant` 提及。cursor 之后没有触发帖时，即使有普通 post/monitor 也不唤醒（不为闲聊付一次推理）。首轮 cursor=0，所以 goal 会随第一批简报一起进入。
 
+暂停的成员由 `change()` 在新帖点名自己（post/report/review 且 `to` 含成员名）时回到 `waiting`；narrator 的触发帖大多不写它的名字，因此对它改用与 `pendingForMember` 相同的 `narratorTrigger` 判定——一次暂停（preset 启动失败、宿主中断重试耗尽）不会让它永久哑掉，非触发帖照常不打扰。客户端 `MemberBlock` 同样放行 narrator，暂停原因与「恢复发送」入口在成员页可见。
+
 每个 `boardId/memberId` 只有一个 in-flight drain：
 
 1. 先 `sessions.flush(root.session)`，保证公开 outbox 落盘；

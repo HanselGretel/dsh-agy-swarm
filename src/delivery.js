@@ -1,5 +1,17 @@
 // The runtime and both panels read the same persisted outbox. Pausing changes
 // scheduling eligibility, not which records a member has yet to receive.
+/**
+ * A post that wakes the read-only narrator: a milestone (brief/report/review), a
+ * retirement notice, or an explicit mention of its name. Shared by the batch
+ * consumption below and by the runtime's paused-member wake rule, so the two
+ * never disagree about what counts as a trigger.
+ */
+function narratorTrigger(post, name) {
+  return ['brief', 'report', 'review'].includes(post.kind)
+    || (post.kind === 'notice' && (post.fact?.type === 'retire' || /^Retired @/.test(post.text)))
+    || (Array.isArray(post.to) && post.to.includes(name))
+}
+
 function pendingForMember(board, member) {
   if (!member || member.state === 'killed' || member.role === 'monitor') return []
   const posts = board?.posts ?? []
@@ -18,12 +30,9 @@ function pendingForMember(board, member) {
   // 一轮 turn 讲完一整段；没有触发帖时即使有普通 post/monitor 也不唤醒（不为闲聊付一次推理）。
   // 触发帖：brief / report / review、退休通知，或显式 @assistant 的帖子。
   if (member.role === 'narrator') {
-    const isTrigger = post => ['brief', 'report', 'review'].includes(post.kind)
-      || (post.kind === 'notice' && (post.fact?.type === 'retire' || /^Retired @/.test(post.text)))
-      || (Array.isArray(post.to) && post.to.includes(member.name))
     let last = -1
     for (let index = first; index < posts.length; index++) {
-      if (isTrigger(posts[index])) last = index
+      if (narratorTrigger(posts[index], member.name)) last = index
     }
     if (last < 0) return []
     return posts.slice(first, last + 1)
@@ -56,4 +65,4 @@ function recoveryTicket(member, pending) {
   }
 }
 
-export { canResume, pendingForMember, recoveryTicket }
+export { canResume, narratorTrigger, pendingForMember, recoveryTicket }

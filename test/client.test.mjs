@@ -2978,3 +2978,48 @@ test('boardStats and the settings narrator switch keep the narrator out of deliv
   assert.equal(ui.findAll(ui.tree, node => node.props?.label === 'settings.narrator')[0].props.checked, true,
     'toggling the switch updates the draft')
 })
+
+test('a paused narrator renders a member block with a working resume button', () => {
+  const ui = createSessionHarness()
+  const recover = []
+  const board = {
+    id: 'round', phase: 'active', title: 't', objective: 'o',
+    members: [
+      { id: 'root', name: 'coordinator', role: 'coordinator', state: 'working', report: 0, verdict: null },
+      { id: 'm10', name: 'assistant', role: 'narrator', state: 'paused', started: true,
+        fault: 'preset unavailable', displayName: '解读助理', brief: '只读解读讨论板并向用户转述。',
+        cursor: 0, report: 0, verdict: 'pending' },
+    ],
+    posts: [
+      { no: 1, at: '2026-12-08T00:00:00Z', from: 'user', to: ['coordinator'], kind: 'goal', text: 'goal' },
+      { no: 2, at: '2026-12-08T00:00:01Z', from: 'user', to: ['assistant'], kind: 'post', text: '@assistant 讲讲进展' },
+    ],
+  }
+  const member = board.members.find(item => item.role === 'narrator')
+  const show = () => ui.render(ui.components.MemberCard, {
+    member, board, names: {},
+    onRecover: (item, expected) => { recover.push([item.name, expected]) },
+  })
+  // 桩 React 不执行函数组件：先取 MemberBlock 元素，再用元素自带的组件函数渲染其内容。
+  const blockElement = ui.findAll(show(), node => typeof node.type === 'function' && node.type.name === 'MemberBlock')[0]
+  assert.ok(blockElement, 'a paused narrator mounts a member block')
+  const block = ui.render(blockElement.type, blockElement.props, true)
+  assert.equal(block.props.className, 'agy-member-block')
+  const text = flattenText(block)
+  assert.ok(text.includes('member.block.paused'), 'the block states the pause reason key')
+  // 桩 t 不做插值：暂停原因正文落在成员卡自己的 fault 行里。
+  assert.ok(flattenText(show()).includes('preset unavailable'), 'the pause fault is visible')
+  const resume = ui.findAll(block, node => typeof node.props?.onClick === 'function'
+    && flattenText(node).includes('member.recover'))[0]
+  assert.ok(resume, 'the resume button is rendered for the narrator')
+  resume.props.onClick()
+  // 触发的就是 SessionPage 里接 recoverMember 的那条路径（onRecover(member, info.ticket)）
+  assert.equal(recover.length, 1)
+  assert.equal(recover[0][0], 'assistant')
+  assert.equal(JSON.stringify(recover[0][1]), JSON.stringify({ cursor: 0, briefNo: 0, reportNo: 0, verdict: 'pending', through: 2 }))
+
+  // 待命且无待投递的 narrator 不渲染状态块（没有可恢复的东西）
+  const idle = { ...member, state: 'waiting', fault: '' }
+  const idleTree = ui.render(ui.components.MemberCard, { member: idle, board, names: {}, onRecover: recover.push })
+  assert.equal(ui.findAll(idleTree, node => node.props?.className === 'agy-member-block').length, 0)
+})

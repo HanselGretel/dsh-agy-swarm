@@ -7,7 +7,7 @@ import { waitWithSignal } from './abort.js'
 import { boardIsLive } from './auto.js'
 import { MemberScheduler } from './scheduler.js'
 import { repositoryOf } from './seam.js'
-import { canResume, pendingForMember, recoveryTicket } from './delivery.js'
+import { canResume, narratorTrigger, pendingForMember, recoveryTicket } from './delivery.js'
 import { DEFAULT_MAX_WORKERS_PER_ROUND, assertRouteAllowed, resolveAutoAssignment } from './config.js'
 
 // DSH parses user messages for slash commands. Tag injected guidance as a
@@ -235,8 +235,13 @@ export class SwarmRuntime {
     if (!board) throw new Error('The swarm changed or closed. Read the board again.')
     const update = [...(delta.update ?? [])]
     for (const m of board.members) {
-      if (m.state === 'paused' && delta.posts?.some(p =>
-        ['post', 'report', 'review'].includes(p.kind) && p.to.includes(m.name))) {
+      // 暂停的成员靠新的定向 post/report/review 回到 waiting。narrator 是例外：
+      // 它的触发帖（简报、发给别人的报告/验收、退休通知）大多不写它的名字，按名字判定
+      // 会让一次暂停（preset 启动失败、宿主中断耗尽）把它永久哑掉——所以按触发帖判定。
+      const wakes = m.state === 'paused' && (m.role === 'narrator'
+        ? (delta.posts ?? []).some(post => narratorTrigger(post, m.name))
+        : delta.posts?.some(p => ['post', 'report', 'review'].includes(p.kind) && p.to.includes(m.name)))
+      if (wakes) {
         update.unshift({ id: m.id, state: 'waiting', fault: '' })
       }
     }
