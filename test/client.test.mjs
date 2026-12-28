@@ -1026,25 +1026,27 @@ test('session-row entries work with the real Host owner props and never rely on 
   assert.deepEqual(harness.calls, [['openTab', 'agy-swarm']])
   assert.equal(harness.events.at(-1).type, 'agy-swarm:tab')
   assert.deepEqual({ ...harness.events.at(-1).detail }, { sessionId: 'session-A', tab: 'overview' })
-  // 菜单项同样是真实 owner props（只有 sessionId + useMenuOpenState 由宿主注入）。
+  // 菜单项同样是真实 owner props（只有 sessionId + useMenuOpenState 由宿主注入），
+  // 且与行入口一致只打开概览。
   let dismissed = 0
-  const menu = harness.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-messages')
+  const menu = harness.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-overview')
   harness.click(menu, { sessionId: 'session-A', useMenuOpenState: () => [true, () => { dismissed += 1 }] })
   assert.equal(dismissed, 1)
-  assert.equal(harness.values.get('agy-swarm:tab:session-A'), 'messages')
+  assert.equal(harness.values.get('agy-swarm:tab:session-A'), 'overview')
   assert.deepEqual(harness.calls.at(-1), ['openTab', 'agy-swarm'])
-  // 服务齐备时入口按原样注册：id/order/locale 不变，加上 conversation.input.dock 共 10 条。
-  assert.equal(harness.registrations.length, 10)
+  // 服务齐备时入口按原样注册：id/order/locale 不变，加上 conversation.input.dock 共 9 条。
+  assert.equal(harness.registrations.length, 9)
   // 会话行只保留「鲸群概览」一个图标按钮；重复的「讨论板」行内按钮已移除。
   const rows = harness.registrations.filter(item => item.name === 'sidebar.workspaces.session.row.action')
   assert.deepEqual(rows.map(item => item.descriptor.id), ['agy-swarm-overview'])
   assert.ok(rows.every(item => item.descriptor.locale === NS))
   assert.equal(rows.some(item => item.descriptor.id === 'agy-swarm-messages'), false, 'no standalone messages row button')
-  // 「…」菜单仍保留概览/讨论板两项，id/order/locale 不变。
+  // 「…」菜单只保留与行入口一致的「鲸群概览」一项。
   const menus = harness.registrations.filter(item => item.name === 'sidebar.workspaces.session.menu.item')
-  assert.deepEqual(menus.map(item => item.descriptor.id), ['agy-swarm-overview', 'agy-swarm-messages'])
-  assert.deepEqual(menus.map(item => item.descriptor.order), [300, 310])
+  assert.deepEqual(menus.map(item => item.descriptor.id), ['agy-swarm-overview'])
+  assert.deepEqual(menus.map(item => item.descriptor.order), [300])
   assert.ok(menus.every(item => item.descriptor.locale === NS))
+  assert.equal(menus.some(item => item.descriptor.id === 'agy-swarm-messages'), false, 'no messages menu entry')
   // 不再注册那个拿不到 selectView 的 header 桥接插槽。
   assert.equal(harness.registrations.some(item => item.name === 'conversation.session.header.actions'), false)
 })
@@ -1052,10 +1054,10 @@ test('session-row entries work with the real Host owner props and never rely on 
 test('a later successful sidebar choice cancels an earlier scheduled retry', async () => {
   const h = createSidebarHarness({ onScreen: 'S', openTabFailures: 1, realTimers: true })
   h.click(h.entry('sidebar.workspaces.session.row.action', 'agy-swarm-overview'), { sessionId: 'S' })
-  h.click(h.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-messages'),
+  h.click(h.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-overview'),
     { sessionId: 'S', useMenuOpenState: () => [true, () => {}] })
   await new Promise(resolve => setTimeout(resolve, 90))
-  assert.deepEqual(h.events.filter(e => e.type === 'agy-swarm:tab').map(e => e.detail.tab), ['messages'])
+  assert.deepEqual(h.events.filter(e => e.type === 'agy-swarm:tab').map(e => e.detail.tab), ['overview'])
   assert.equal(h.attempts.length, 2)
 })
 
@@ -1063,10 +1065,10 @@ test('a cold session waits for the right-sidebar store to be adopted before open
   // mounted 已经是别的会话，且目标会话的 store 60ms 后才被右栏席位 adopt：
   // 这正是宿主 service.ts:390-393 + 854-863 抛 no session surface is mounted 的真实窗口。
   const harness = createSidebarHarness({ onScreen: 'other-session', adoptAfter: 60, realTimers: true })
-  const menu = harness.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-messages')
+  const menu = harness.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-overview')
   const rendered = harness.render(menu, { sessionId: 'cold-session', useMenuOpenState: () => [true, () => {}] })
   harness.findAll(rendered.tree, node => typeof node.props?.onClick === 'function' && node.props?.className === 'agy-sidebar-menu-item')[0].props.onClick()
-  assert.equal(harness.values.get('agy-swarm:tab:cold-session'), 'messages', 'tab memory is written before any host call')
+  assert.equal(harness.values.get('agy-swarm:tab:cold-session'), 'overview', 'tab memory is written before any host call')
   assert.deepEqual(harness.calls, [['openSession', 'cold-session']], 'the same tick cannot open the tab')
   assert.ok(harness.attempts.length >= 1, 'it tried and was refused')
   await new Promise(resolve => setTimeout(resolve, 300))
@@ -1108,7 +1110,7 @@ test('a failed right-sidebar open reports and hints but never navigates back to 
   assert.ok(menuHarness.findAll(menuRerendered.tree, node => node.props?.className === 'agy-sidebar-menu-hint')[0])
   const menuOk = createSidebarHarness({ onScreen: 'session-A' })
   let closedOk = 0
-  menuOk.click(menuOk.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-messages'), { sessionId: 'session-A', useMenuOpenState: () => [true, () => { closedOk += 1 }] })
+  menuOk.click(menuOk.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-overview'), { sessionId: 'session-A', useMenuOpenState: () => [true, () => { closedOk += 1 }] })
   assert.equal(closedOk, 1, 'a successful open dismisses the menu')
 })
 
@@ -1132,12 +1134,13 @@ test('a delayed right-sidebar failure still surfaces in the open menu, and a del
   // 冷会话成功：pending → 开成功 → agy-swarm:tab 事件收菜单。
   const succeeding = createSidebarHarness({ onScreen: 'other-session', adoptAfter: 30, realTimers: true })
   let closedLater = 0
-  const okEntry = succeeding.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-messages')
+  const okEntry = succeeding.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-overview')
   const okRendered = succeeding.render(okEntry, { sessionId: 'cold-session', useMenuOpenState: () => [true, () => { closedLater += 1 }] })
   succeeding.findAll(okRendered.tree, node => node.props?.className === 'agy-sidebar-menu-item')[0].props.onClick()
   assert.equal(closedLater, 0, 'pending leaves the menu open')
   await new Promise(resolve => setTimeout(resolve, 300))
-  assert.ok(succeeding.events.some(event => event.type === 'agy-swarm:tab'), 'the deferred open broadcasts agy-swarm:tab')
+  assert.deepEqual(succeeding.events.filter(event => event.type === 'agy-swarm:tab').map(event => event.detail.tab), ['overview'],
+    'the deferred open broadcasts agy-swarm:tab for overview')
   assert.equal(closedLater, 1, 'the deferred success closes the menu')
 })
 
@@ -1170,7 +1173,7 @@ test('the conversation view tab is gone and nobody steers the View preference to
   assert.doesNotMatch(source, /label: \(\) => t\(`tab`\), locale: NS \}, SessionPage\)/, 'SessionPage is no longer a conversation view')
 })
 
-test('services appearing after apply still install the type, the pane body, the overview row and both menu entries exactly once', () => {
+test('services appearing after apply still install the type, the pane body, and the overview row/menu entries exactly once', () => {
   // 真机 0.7.12 回归：插件装配顺序晚于右侧栏，一次性探测会让入口永久缺失。
   // 现在由 ctx.inject 等待服务；这里模拟「apply 时两个服务都不在，之后才提供」。
   const harness = createSidebarHarness({ lateServices: true, onScreen: 'session-A' })
@@ -1182,11 +1185,15 @@ test('services appearing after apply still install the type, the pane body, the 
   assert.equal(harness.tabTypes[0].id, 'dsh-agy-swarm')
   assert.equal(count('sidebar.right.pane.tab'), 1, 'the pane body is registered once')
   assert.equal(count('sidebar.workspaces.session.row.action'), 1, 'only the overview row entry is registered')
-  assert.equal(count('sidebar.workspaces.session.menu.item'), 2, 'both menu entries are registered')
+  assert.equal(count('sidebar.workspaces.session.menu.item'), 1, 'only the overview menu entry is registered')
   assert.deepEqual(harness.registrations.filter(item => item.name === 'sidebar.workspaces.session.row.action').map(item => item.descriptor.id),
     ['agy-swarm-overview'])
   assert.equal(harness.registrations.some(item => item.name === 'sidebar.workspaces.session.row.action' && item.descriptor.id === 'agy-swarm-messages'), false,
     'the duplicate messages row button is not registered')
+  assert.deepEqual(harness.registrations.filter(item => item.name === 'sidebar.workspaces.session.menu.item').map(item => item.descriptor.id),
+    ['agy-swarm-overview'], 'the menu keeps only the overview entry')
+  assert.equal(harness.registrations.some(item => item.name === 'sidebar.workspaces.session.menu.item' && item.descriptor.id === 'agy-swarm-messages'), false,
+    'the duplicate messages menu item is not registered')
   // 入口真的能用：点击后打开右栏标签。
   harness.click(harness.entry('sidebar.workspaces.session.row.action', 'agy-swarm-overview'), { sessionId: 'session-A' })
   assert.deepEqual(harness.calls, [['openTab', 'agy-swarm']])
@@ -1215,7 +1222,7 @@ test('the plugin injects one stylesheet for its lifetime instead of one per sess
     for (let index = 0; index < count; index += 1) {
       const row = harness.render(harness.entry('sidebar.workspaces.session.row.action', 'agy-swarm-overview'), { sessionId: `session-${index}` })
       assert.equal(harness.findAll(row.tree, node => node.type === 'style').length, 0, `row ${index} renders no <style> node`)
-      const menu = harness.render(harness.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-messages'),
+      const menu = harness.render(harness.entry('sidebar.workspaces.session.menu.item', 'agy-swarm-overview'),
         { sessionId: `session-${index}`, useMenuOpenState: () => [true, () => {}] })
       assert.equal(harness.findAll(menu.tree, node => node.type === 'style').length, 0, `menu ${index} renders no <style> node`)
     }
@@ -1939,14 +1946,14 @@ test('session and board scopes remount and clear sensitive unsent drafts', async
   rowAction.props.onClick()
   assert.deepEqual(opened[0], ['session-A', 'overview'])
   let dismissed = 0
-  tree = render(components.SidebarMenuAction, { sessionId: 'session-A', tab: 'messages', openWhale,
+  tree = render(components.SidebarMenuAction, { sessionId: 'session-A', tab: 'overview', openWhale,
     useMenuOpenState: () => [true, () => { dismissed += 1 }] }, true)
   const menuAction = findAll(tree, node => node.props?.className === 'agy-sidebar-menu-item')[0]
   assert.equal(menuAction.props.role, 'menuitem')
-  assert.equal(menuAction.props['data-agy-swarm-tab'], 'messages')
+  assert.equal(menuAction.props['data-agy-swarm-tab'], 'overview')
   menuAction.props.onClick()
   assert.equal(dismissed, 1)
-  assert.deepEqual(opened[1], ['session-A', 'messages'])
+  assert.deepEqual(opened[1], ['session-A', 'overview'])
 })
 
 function createSettingsHarness(remoteCall) {

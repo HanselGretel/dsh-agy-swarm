@@ -2,6 +2,15 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 0.9.69 · 2026-12-28 · 正式版
+
+**移除右键会话菜单重复的「讨论板」项，只保留「鲸群概览」。**
+
+- 0.9.68 从会话行移除重复的「讨论板」图标按钮后，右键会话的「…」菜单仍同时有「鲸群概览 / 鲸群讨论板」两项。本版再删除 `sidebar.workspaces.session.menu.item` 的 `agy-swarm-messages` 项，只保留 `agy-swarm-overview`（order 300，点击打开 overview）；`sidebar.workspaces.session.row.action` 保持不变，仍只注册 `agy-swarm-overview`（order 300）。行入口与右键菜单现在一致，都只有「鲸群概览」。
+- 右侧栏「鲸群」页签本身、`sidebar.right.pane.tab` 正文与内部四页签不变，讨论板仍从右侧栏「鲸群」标签内部进入；`SidebarAction`、`SidebarMenuAction`、CSS 与 `sidebar.open.overview` / `sidebar.open.messages` 文案保留。
+- 配置 schema、存储键、projection 与 remote 协议未改动；版本 0.9.68 → 0.9.69。
+- 测试同步：右栏服务齐备时注册数 10→9（无右栏服务时基础数仍为 6）；会话行与菜单都断言只存在 `agy-swarm-overview`（order 300、locale `dsh-whale-pod`、inject 打开 `overview`）并反向断言无 `agy-swarm-messages`；重试取消、冷会话、延迟成功、延迟服务与样式单例用例改用菜单 overview，延迟成功用例额外断言事件 tab 为 `overview`；源码回归断言菜单为单条注册、不是 for 循环双项。`npm run check` 通过（node --check ×4、metadata、sync-wire、sync-avatar）；`npm test` 482 条（453 pass / 29 skipped / 0 fail）；`npm run test:browser` 真实 Edge 43 条全过（BROWSER: PASS）。
+
 ## 0.9.68 · 2026-12-28 · 正式版
 
 **移除会话行重复的「讨论板」图标按钮。**

@@ -183,19 +183,31 @@ test('右侧栏标签复用 SessionPage 窄栏形态并保持四页签与页签�
   const menuAction = source.slice(source.indexOf('function SidebarMenuAction('), source.indexOf('return { SettingsPage'));
   assert.doesNotMatch(rowAction, /h\(Style\)/, 'the row entry renders no style node');
   assert.doesNotMatch(menuAction, /h\(Style\)/, 'the menu entry renders no style node');
-  // 0.9.68：会话行只保留「鲸群概览」一个行内图标（重复的讨论板行按钮已移除），
-  // 讨论板仍从「…」菜单打开；row.action 不得再注册 messages 行入口。
+  // 0.9.68：会话行只保留「鲸群概览」一个行内图标（重复的讨论板行按钮已移除）。
+  // 0.9.69：右键「…」菜单与行入口保持一致，也只留 overview 一项（messages 菜单项已移除），
+  // 讨论板仍从右侧栏「鲸群」页签内部进入。row.action / menu.item 都不得再注册 messages。
   const rowRegistrationStart = source.indexOf('scope.slots.inject(`sidebar.workspaces.session.row.action`')
+  const menuRegistrationStart = source.indexOf('scope.slots.inject(`sidebar.workspaces.session.menu.item`', rowRegistrationStart)
+  assert.ok(rowRegistrationStart >= 0 && menuRegistrationStart > rowRegistrationStart, 'the row registration precedes the menu registration')
   const rowRegistration = source.slice(
     rowRegistrationStart,
-    source.indexOf('for (const [index, tab] of', rowRegistrationStart),
+    menuRegistrationStart,
   )
   assert.match(rowRegistration, /id: `agy-swarm-overview`/, 'the only row entry is the overview icon')
   assert.match(rowRegistration, /order: 300/, 'the overview row keeps order 300')
   assert.match(rowRegistration, /inject: \(\) => \(\{ openWhale, tab: `overview` \}\)/, 'the row entry always opens overview')
   assert.doesNotMatch(rowRegistration, /messages|agy-swarm-\$\{/, 'the messages row icon is gone')
-  // 「…」菜单仍对 overview/messages 各注册一项。
-  assert.match(source, /for \(const \[index, tab\] of \[`overview`, `messages`\]\.entries\(\)\) \{\s*disposers\.push\(scope\.slots\.inject\(`sidebar\.workspaces\.session\.menu\.item`/);
+  // 「…」菜单只对 overview 注册一次，不再有 for 循环双项或 messages 菜单项。
+  const menuRegistrationEnd = source.indexOf('swarmSideTab.ready = true', menuRegistrationStart)
+  assert.ok(menuRegistrationEnd > menuRegistrationStart, 'the menu registration sits inside installSwarmSurfaces')
+  const menuRegistration = source.slice(menuRegistrationStart, menuRegistrationEnd)
+  assert.match(menuRegistration, /id: `agy-swarm-overview`/, 'the only menu entry is the overview item')
+  assert.match(menuRegistration, /order: 300/, 'the overview menu item keeps order 300')
+  assert.match(menuRegistration, /inject: \(\) => \(\{ openWhale, tab: `overview` \}\)/, 'the menu item always opens overview')
+  assert.doesNotMatch(menuRegistration, /messages|agy-swarm-\$\{/, 'the messages menu item is gone')
+  assert.doesNotMatch(menuRegistration, /for\s*\(/, 'the menu item is registered directly, not through a loop')
+  assert.doesNotMatch(source, /agy-swarm-messages/, 'nothing registers a messages row/menu entry anymore')
+  assert.doesNotMatch(source, /for \(const \[index, tab\] of \[`overview`, `messages`\]\.entries\(\)\)/, 'the two-item menu loop is gone')
   // 右栏整组（类型 + 正文 + 行/菜单入口）走 Cordis 服务等待：装配顺序变了也不会丢入口。
   assert.match(source, /ctx\.inject\(\[`sidebarRight`, `sidebarRightTabs`\], scope => \{/);
   assert.match(source, /const installSwarmSurfaces = scope => \{/);
