@@ -183,6 +183,19 @@ test('右侧栏标签复用 SessionPage 窄栏形态并保持四页签与页签�
   const menuAction = source.slice(source.indexOf('function SidebarMenuAction('), source.indexOf('return { SettingsPage'));
   assert.doesNotMatch(rowAction, /h\(Style\)/, 'the row entry renders no style node');
   assert.doesNotMatch(menuAction, /h\(Style\)/, 'the menu entry renders no style node');
+  // 0.9.68：会话行只保留「鲸群概览」一个行内图标（重复的讨论板行按钮已移除），
+  // 讨论板仍从「…」菜单打开；row.action 不得再注册 messages 行入口。
+  const rowRegistrationStart = source.indexOf('scope.slots.inject(`sidebar.workspaces.session.row.action`')
+  const rowRegistration = source.slice(
+    rowRegistrationStart,
+    source.indexOf('for (const [index, tab] of', rowRegistrationStart),
+  )
+  assert.match(rowRegistration, /id: `agy-swarm-overview`/, 'the only row entry is the overview icon')
+  assert.match(rowRegistration, /order: 300/, 'the overview row keeps order 300')
+  assert.match(rowRegistration, /inject: \(\) => \(\{ openWhale, tab: `overview` \}\)/, 'the row entry always opens overview')
+  assert.doesNotMatch(rowRegistration, /messages|agy-swarm-\$\{/, 'the messages row icon is gone')
+  // 「…」菜单仍对 overview/messages 各注册一项。
+  assert.match(source, /for \(const \[index, tab\] of \[`overview`, `messages`\]\.entries\(\)\) \{\s*disposers\.push\(scope\.slots\.inject\(`sidebar\.workspaces\.session\.menu\.item`/);
   // 右栏整组（类型 + 正文 + 行/菜单入口）走 Cordis 服务等待：装配顺序变了也不会丢入口。
   assert.match(source, /ctx\.inject\(\[`sidebarRight`, `sidebarRightTabs`\], scope => \{/);
   assert.match(source, /const installSwarmSurfaces = scope => \{/);

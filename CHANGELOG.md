@@ -2,6 +2,15 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 0.9.68 · 2026-12-28 · 正式版
+
+**移除会话行重复的「讨论板」图标按钮。**
+
+- 用户反馈会话列表行上鲸群的两个图标按钮功能重复：现在 `sidebar.workspaces.session.row.action` 只注册「鲸群概览」一项（`agy-swarm-overview`，order 300），删除重复的「鲸群讨论板」行内按钮；右侧栏「鲸群」页签正文与 `sidebar.right.pane.tab` 正文插槽不变。
+- 「…」菜单仍保留「鲸群概览 / 鲸群讨论板」两项（`sidebar.workspaces.session.menu.item`，`agy-swarm-overview` order 300 / `agy-swarm-messages` order 310）；`SidebarAction`、`SidebarMenuAction`、CSS 与 i18n 字符串（`sidebar.open.messages` 仍供菜单使用）都保留。
+- 配置 schema、存储键、projection 与 remote 协议未改动；版本 0.9.67 → 0.9.68。
+- 测试同步：右栏服务齐备时注册数 11→10（无右栏服务时基础数仍为 6）；会话行断言只存在 `agy-swarm-overview` 并反向断言无 `agy-swarm-messages`，菜单两项的 id/order/locale 与点击行为不变；重试取消、冷会话、延迟服务与样式单例用例改用仍存在的入口；新增源码回归断言 `row.action` 只注册 overview。`npm test` 482 条（453 pass / 29 skipped / 0 fail），`npm run test:browser` 真实 Edge 43 条全过。
+
 ## 0.9.67 · 2026-12-27 · 正式版
 
 **设置入口迁入插件页：`插件 → 鲸群 → 设置`（插件页默认「设置」页签）。**
