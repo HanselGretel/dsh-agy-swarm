@@ -6,7 +6,7 @@
 
 **角色默认模型与推理强度可配置；验收按交付物分组、最终审计不重复全量验证；验收证据卡改为简短人话摘要。**
 
-- **角色默认模型 / 推理强度**：配置顶层新增可选 `narratorRoute`（解读助理）、`verifierRoute`（验收者）、`auditorRoute`（审计者），每项为 `{ provider, model, reasoningEffort? }`，在鲸群设置里可分别选择模型与推理强度。留空（缺省、空对象、空串或 provider/model 都空）视为未设置并从规范化配置省略，沿用既有默认（verifier 沿用 DSH 默认/继承协调者，auditor 与 narrator 未设置时不带路由）；显式 `verifier_route` 或成员 `route` 优先于配置默认值。配置默认路由按显式路由校验宿主允许列表与 `blockedModels`；配置的 `narratorRoute` 非法/未授权时明确报错或暂停，绝不静默改用另一个模型。配置改动只影响之后创建的成员或新一轮，旧配置完全兼容。
+- **角色默认模型 / 推理强度**：配置顶层新增可选 `narratorRoute`（解读助理）、`verifierRoute`（验收者）、`auditorRoute`（审计者），每项为 `{ provider, model, reasoningEffort? }`，在鲸群设置里可分别选择模型与推理强度。留空（缺省、空对象、空串或 provider/model 都空）视为未设置并从规范化配置省略，沿用既有默认（verifier 与 auditor 继续走 DSH 默认子代理模型或继承协调者，不额外指定路由；narrator 未设置时不带路由，沿用既有继承启动）；显式 `verifier_route` 或成员 `route` 优先于配置默认值。配置默认路由按显式路由校验宿主允许列表与 `blockedModels`；配置的 `narratorRoute` 非法/未授权时明确报错或暂停，绝不静默改用另一个模型。配置改动只影响之后创建的成员或新一轮，旧配置完全兼容。
 - **验证分工**：协调者按一个连贯交付物或一组共享风险配验收者，不默认每个 worker 单独配一个；工具已让一名 verifier 最多覆盖同组 4 名相关 worker，只有工作确实相互独立或风险需要时才拆组，验收者只核对该组报告所依赖的主张与接缝、不重做整份改动。最终 auditor 是合并 / 发布门槛，不是第二次全量验证：只在发布/上传、闭合跨模块接缝或需要合并结果的新独立证据时启用，并要求它利用已有 verifier 证据，只复核发布级 / 合并线风险与未解决缺口。既有的独立验证、发布前审计、无独立验收者时的自验窄例外与收队门禁保持不变。
 - **验收证据摘要**：验收证据卡改为简短、能直接看懂的人话摘要；完整命令、输出与逐条核验仍保留在报告与验收帖里，可按帖号查看。
 - 测试与文档：新增配置规范化/校验、角色路由优先级、narrator 启动/恢复/授权/黑名单、Remote 保存合并等回归；README、TESTING.md 与 docs/ARCHITECTURE.zh.md 同步；`package.json` / `package-lock.json` 升到 0.9.72。
