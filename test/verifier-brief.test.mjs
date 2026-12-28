@@ -117,13 +117,15 @@ function promptHarness() {
   const workerAgent = { id: 'worker', session: { header: { origin: 'subagent' } } }
   const verifierAgent = { id: 'verifier', session: { header: { origin: 'subagent' } } }
   const monitorAgent = { id: 'monitor', session: { header: { origin: 'subagent' } } }
+  const auditorAgent = { id: 'auditor', session: { header: { origin: 'subagent' } } }
   const agents = new Map([[rootAgent.id, rootAgent], [workerAgent.id, workerAgent],
-    [verifierAgent.id, verifierAgent], [monitorAgent.id, monitorAgent]])
+    [verifierAgent.id, verifierAgent], [monitorAgent.id, monitorAgent], [auditorAgent.id, auditorAgent]])
   const board = { id: 'round', phase: 'active', title: 'Test', objective: 'Test', posts: [], members: [
     { id: rootAgent.id, name: 'coordinator', role: 'coordinator', state: 'waiting' },
     { id: workerAgent.id, name: 'fix-1', role: 'worker', state: 'waiting', reviewer: 'verifier' },
     { id: verifierAgent.id, name: 'verifier', role: 'verifier', state: 'waiting' },
     { id: monitorAgent.id, name: 'monitor', role: 'monitor', state: 'waiting' },
+    { id: auditorAgent.id, name: 'release-check', role: 'auditor', state: 'waiting' },
   ] }
   let section
   const located = agent => agents.get(agent.id) ? { root: rootAgent, board,
@@ -135,7 +137,7 @@ function promptHarness() {
     require() {}, validateRoute() {}, resolveDefaultRoute() { return { origin: 'inherited' } },
     validateAssignments() {}, publish() {} }
   registerSwarmTools(ctx, rt, { mode: { enabled: () => true } })
-  return { prompt: agent => section.text({ agent }), rootAgent, workerAgent, verifierAgent, monitorAgent }
+  return { prompt: agent => section.text({ agent }), rootAgent, workerAgent, verifierAgent, monitorAgent, auditorAgent }
 }
 
 test('role prompt: verifier is told to skip already-proven facts and not re-derive the change', () => {
@@ -386,4 +388,54 @@ test('verifier 只报告不修复：缺陷可定位、可合并成批引用帖�
   assert.match(verifier, /batch related defects into one post and cite earlier posts by #N instead of repeating them/, '相关缺陷可合并成批并引用帖号')
   assert.match(verifier, /After a fix, re-run the checks your verdict relied on and record the actual results/, '修复后重跑结论依赖的检查并记录实际结果')
   assert.doesNotMatch(verifier, /Post results, not just status: "done" alone/, 'verifier 不应收到 worker 专属的沟通段落')
+})
+
+// 0.9.72：验证分工澄清——按交付物/风险分组配验收者（工具已是最多 4 名相关 worker 共用一个），
+// 最终审计是合并/发布门槛，不是第二次全量验证。既有验收入口/自验窄例外/收队门禁保持不变。
+test('协调者按交付物或风险分组配验收者，最终审计建立在已有验收证据上', () => {
+  const f = promptHarness()
+  const coordinator = f.prompt(f.rootAgent)
+  assert.match(coordinator, /group them by a coherent deliverable or a shared risk, not by default one verifier per worker/,
+    '按连贯交付物或共享风险配验收者，不默认每个 worker 一个')
+  assert.match(coordinator, /swarm_assign already gives one verifier up to four related workers/,
+    '工具已让一名验收者覆盖最多 4 名相关 worker')
+  assert.match(coordinator, /split the group only when the work is truly independent or the risk requires it/,
+    '只有工作确实独立或风险需要时才拆组')
+  assert.match(coordinator, /check the claims and seams its group's reports depend on, not to redo the entire change/,
+    '验收者核对该组报告依赖的主张与接缝，不重做整份改动')
+  assert.match(coordinator, /A final auditor is a merge\/release gate, not a second full verification/,
+    '最终审计是合并/发布门槛而非第二次全量验证')
+  assert.match(coordinator, /release or upload acceptance, closing cross-module seams, or new independent evidence on the merged result/,
+    '只在这些场景启用最终审计')
+  assert.match(coordinator, /not to repeat checks a verifier already did/, '不要为重复验收者已做的检查而启用审计')
+  assert.match(coordinator, /build on existing verifier evidence and focus only on release-level and merged-line risks plus unresolved gaps/,
+    '审计要利用已有验收证据，只复核发布级/合并线风险与未解决缺口')
+  // 既有门禁/例外不得被新规则削弱
+  assert.match(coordinator, /The runtime assigns independent verifiers/, '独立验证仍然要求')
+  assert.match(coordinator, /Use swarm_finish only after every retained worker has a current pass/, '收队门禁不变')
+  assert.match(coordinator, /with no separate verifier you run it yourself and record it as self-verified in your finish summary — never as an independent pass/,
+    '无人值守时的自验窄例外保留')
+  assert.match(coordinator, /Auditor members \(role: auditor\) are the exception: they get no verifier, so they need no pass — only their own report on the board/,
+    '发布前审计员报告门禁保留')
+})
+
+test('auditor 提示：建立在已有验收证据上，聚焦合并结果、发布风险与未覆盖项', () => {
+  const f = promptHarness()
+  const auditor = f.prompt(f.auditorAgent)
+  assert.match(auditor, /You are @release-check, a Whale Pod auditor/, '角色身份不变')
+  assert.match(auditor, /You are the merge and release gate, not a second full verification/,
+    '审计是合并/发布门槛而非第二次全量验证')
+  assert.match(auditor, /build on existing verifier evidence instead of redoing every check by default/,
+    '默认利用已有验收证据，不重做每项检查')
+  assert.match(auditor, /Focus on the merged result, release-level risks and gaps the verifiers did not cover/,
+    '聚焦合并结果、发布风险与未覆盖项')
+  assert.match(auditor, /rerun a check only when it decides the release verdict or the earlier evidence no longer matches this snapshot/,
+    '仅在决定发布结论或证据过期时重跑')
+  assert.match(auditor, /Say what you relied on from the verifiers and what remained unverified/,
+    '说明依赖了哪些已有证据、哪些仍未核实')
+  // 既有审计义务仍在
+  assert.match(auditor, /Run the acceptance checks the brief names, read the delivered artifacts, and record what you actually observed/,
+    '仍要按简报检查并记录实际观察')
+  assert.match(auditor, /No verifier signs your report: it is the round's acceptance record/, '审计报告仍是本轮验收记录')
+  assert.match(auditor, /Submit it with swarm_report/, '通过 swarm_report 提交不变')
 })

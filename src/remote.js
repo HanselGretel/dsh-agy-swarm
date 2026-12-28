@@ -50,12 +50,16 @@ function mergeConfig(cached, stored, requested, baseline) {
   const base = normalizeConfig(baseline)
   const proposed = normalizeConfig({ ...base, ...requested })
   const merged = normalizeConfig(latest)
-  for (const key of Object.keys(proposed)) {
+  // Optional keys (narratorRoute / verifierRoute / auditorRoute) disappear from the
+  // normalized config when cleared, so a key present in baseline but absent from the
+  // proposal is a deletion, not a no-op. Include both sides of the diff.
+  for (const key of new Set([...Object.keys(proposed), ...Object.keys(base)])) {
     if (isDeepStrictEqual(proposed[key], base[key])) continue
     if (!isDeepStrictEqual(merged[key], base[key]) && !isDeepStrictEqual(merged[key], proposed[key])) {
       throw new Error('The saved setting "' + key + '" changed in another editor. Reload the settings and retry.')
     }
-    merged[key] = proposed[key]
+    if (proposed[key] === undefined) delete merged[key]
+    else merged[key] = proposed[key]
   }
   return normalizeConfig(merged)
 }

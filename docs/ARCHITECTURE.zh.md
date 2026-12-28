@@ -185,6 +185,8 @@ SwarmRuntime.startConfigured
 
 显式路由在创建 board 前校验授权、catalog 和 call config；校验或取消失败不得留下活动 board。未写 provider/model 的 worker 继承协调者当前路由，verifier 默认也继承协调者路由，而不是继承某个 worker。
 
+**角色默认路由（0.9.72）**：配置顶层三个可选字段 `narratorRoute` / `verifierRoute` / `auditorRoute`，每项为 `{ provider, model, reasoningEffort? }`；缺省、空对象、空串或 provider/model 都空视为未设置，并从规范化配置省略（旧配置字节不变）。校验要求 provider/model 成对、`reasoningEffort` 依赖显式 provider/model、长度受 `LIMITS.provider/model/reasoningEffort` 约束、命中 `blockedModels` 即拒绝且错误带字段路径。优先级：显式成员 `route` / `swarm_assign` 的 `verifier_route` > 配置默认 > 既有 `defaultRoute`（DSH 默认子代理模型）/继承协调者。`plan()` 的第五个参数 `roleRoutes` 承载 `verifierRoute` / `auditorRoute`：自动创建的 verifier 仅在未显式传 `verifier_route` 时使用 `verifierRoute`；`role: 'auditor'` 成员仅在未显式给 `route` 时使用 `auditorRoute`，普通 worker 规则不变。配置默认路由在成员上记为 `routeOrigin: 'explicit'`，与显式选择一样受宿主允许列表校验。`narratorRoute` 由 `runtime.open()` 写入 narrator 成员的 `route`（同样 `explicit`），启动/恢复/唤醒都经 `assertMemberRouteAllowed`：显式路由门覆盖 narrator，但 `isChild` 与交付统计/进度/收队门禁仍不含它；`drain()` 在首次激活时把路由作为 `agentOptions` 传给 `startActivation`，并在已启动会话的唤醒/恢复时校正到成员保存的路由。路由未授权、被黑名单或不可用时按既有失败模式明确报错或暂停，绝不静默换用其他模型。配置改动只影响之后创建的成员或新一轮。
+
 ### 4.2 每消息自动触发链
 
 `index.js` 观察 `session/event` 中的 `user/message`，交给 `SwarmAutoStart.maybeStart()`。必须同时满足：
@@ -208,6 +210,8 @@ SwarmRuntime.startConfigured
 自动开班失败只写 Host warning，不打断原会话。关闭开关只阻止后续自动开班，不停止已开始的 board。
 
 **角色提示词契约（0.9.71）**：`registerSwarmTools()` 注入的 `agy-swarm:role` 系统提示段按成员角色下发契约。协调者（`coordinatorPolicy`）只拆解目标、派工、判断报告、协调取舍并向用户汇报解释，不亲自实现/调研/跑测试/发布/修评审问题；brief 公开且自包含（产出、owns、禁区、可执行验收标准、真实可用工具），一文件一 owner，不派空/重复/无决策作用的侦察兵，改派引用帖号 #N；`@name` 是唤醒门铃不是抄送，只点下一步要行动的人，`@all`/`@workers` 只用于全员需知的规则/接口/计划变更而非进度，仅最终交付/阻塞/需决策时 @coordinator；全员等待而工作未完成时协调者主动给下一步，monitor 提醒读帖即办且不在板上回复，不给只读解读助理 `@assistant` 派活/改派/验收；既有验收/收队门禁（含无独立验收员时合并线冒烟自验与共享目录提交协议）保持不变。worker 补充发结果不发状态、不寒暄确认、权限或策略拒绝不换壳重试并报告阻塞继续能做的；verifier 只报告不修复（永不编辑产品文件），缺陷给作者/协调者带 file:line 与观察行为 vs 期望行为，相关缺陷可合并成批并引用帖号，修复后重跑结论所依赖的检查并记录实际结果。本版只改提示词与文档，未新增频道/分叉/等待工具/定时 monitor，未改 tool schema、runtime 或 UI；`test/verifier-brief.test.mjs` 的 6 条回归锁住这些契约。
+
+**验证分工（0.9.72）**：协调者按一个连贯交付物或一组共享风险配 verifier，不默认每个 worker 单独配一个（工具已让一名 verifier 最多覆盖同组 4 名相关 worker），只有工作确实相互独立或风险需要时才拆组；verifier 只核对该组报告依赖的主张与接缝，不重做整份改动。最终 auditor 是合并/发布门槛，不是第二次全量验证：只在发布/上传、闭合跨模块接缝或需要合并结果的新独立证据时启用，利用已有 verifier 证据，只复核发布级/合并线风险与未解决缺口。既有的独立验证、发布前审计、无独立验收者时的自验窄例外与收队门禁不变。
 
 ## 5. 投递、恢复与验收
 
@@ -253,9 +257,9 @@ coordinator swarm_finish
 
 旧帖号、非当前 pending report、非指定 verifier 都不能签收。移除 verifier 时创建新身份并转移其 worker；待审 report 会重新发给接替者。
 
-0.9.70 起报告可携带结构化自测证据：`changes`（改动/提交摘要）、`checks`（每条 `{ command, result: pass|fail|not_run, output?, evidenceRef? }`）与 `notRun`（未执行项及原因），字段摊进报告原帖正文并由 UI 证据卡逐条展示；签收必须携带非空 `verification` 数组（`{ claim, method: rerun|inspect, command?, observed, outcome: confirmed|refuted|unverified }`），`pass` 至少需要一条 `confirmed`。两者都挂在 v1 事件外壳内、全部可选，旧板回放照常，证据卡对缺失显示「未记录」而不反推。
+0.9.70 起报告可携带结构化自测证据：`changes`（改动/提交摘要）、`checks`（每条 `{ command, result: pass|fail|not_run, output?, evidenceRef? }`）与 `notRun`（未执行项及原因），字段摊进报告原帖正文（完整命令、输出与逐条核验留在报告/验收帖，可按帖号查看）；0.9.72 起 UI 证据卡只显示简短、能看懂的人话摘要，不在卡片上展开长命令与整段输出。签收必须携带非空 `verification` 数组（`{ claim, method: rerun|inspect, command?, observed, outcome: confirmed|refuted|unverified }`），`pass` 至少需要一条 `confirmed`。两者都挂在 v1 事件外壳内、全部可选，旧板回放照常，证据卡对缺失显示「未记录」而不反推。
 
-解读助理是 0.9.70 的一等只读角色：配置 `narrator`（schema 默认 true，`normalizeConfig` 缺省关闭以保护直接构造 runtime 的旧测试）开启时由 `runtime.open()` 在 openBoard 后自动加入，不经 `plan()/swarm_assign`、不占 `maxWorkersPerRound`、不需要简报/报告/验收，也不进入 `finish()` 的交付统计与空轮判定。它在首次 `startActivation` 时传 `agentPreset: 'whale-assistant'`（cordis.patch.yml 声明的 preset，只挂 persona、不带任何工具插件）；preset 不可用或启动失败时该成员暂停，不回退继承父会话工具。工具层双门：`swarm_board` 之外的全部鲸群工具对它不可见，`ctx.tools.guard` 再拒绝除 `swarm_board` 外的一切工具调用。
+解读助理是 0.9.70 的一等只读角色：配置 `narrator`（schema 默认 true，`normalizeConfig` 缺省关闭以保护直接构造 runtime 的旧测试）开启时由 `runtime.open()` 在 openBoard 后自动加入，不经 `plan()/swarm_assign`、不占 `maxWorkersPerRound`、不需要简报/报告/验收，也不进入 `finish()` 的交付统计与空轮判定。0.9.72 起可配置 `narratorRoute`；配置后成员带显式路由，启动/恢复/唤醒都校验并套用该路由，未授权或命中 `blockedModels` 时明确报错/暂停，不回退其他模型。它在首次 `startActivation` 时传 `agentPreset: 'whale-assistant'`（cordis.patch.yml 声明的 preset，只挂 persona、不带任何工具插件）；preset 不可用或启动失败时该成员暂停，不回退继承父会话工具。工具层双门：`swarm_board` 之外的全部鲸群工具对它不可见，`ctx.tools.guard` 再拒绝除 `swarm_board` 外的一切工具调用。
 
 ## 6. 命令、工具与 Remote 契约
 
@@ -354,6 +358,8 @@ hypot(avatarCenter) + avatarRadius <= nodeRadius - 3px
 ## 8. 配置上限与安全边界
 
 Host 配置上限以 `src/config.js` 为准：50 条规则、每规则 32 个 worker、全部规则合计 128 个 worker；每规则最多 16 个 taskTypes 和 32 个关键词；简报 10,000 字符，序列化配置 262,144 UTF-8 字节，`quietMs` 为 0–3,600,000 毫秒整数。别名必须匹配 `[a-z][a-z0-9-]{0,31}`，保留角色、组名和 `verifier*` 不能占用。
+
+顶层可选角色默认路由 `narratorRoute` / `verifierRoute` / `auditorRoute` 规范化后含 trim 的 provider、model 与非空 reasoningEffort，未设置时不出现在配置对象里。`saveConfig` 未带 baseline 时以 `{ ...latest, ...requested }` 合并：旧客户端不提交这些字段则保留现值，显式 null / 空对象 / 空串或空 provider+model 视为清空。带 baseline 时按规范化后的键集合比较，某字段从 baseline 有值变为无值按删除处理，同时保留同字段并发冲突拒绝。
 
 这些数字是**持久化自动分派配置**的限制，不是 DSH Host 的并发承诺。实际同时运行的子会话数由 Host 容量决定，超出容量会排队。
 

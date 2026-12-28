@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { byName, projection } from '../src/board.js'
+import { byName, finish, message, plan, projection } from '../src/board.js'
+import { normalizeConfig } from '../src/config.js'
 import { SwarmRuntime } from '../src/runtime.js'
+import { registerSwarmTools } from '../src/tools.js'
 
-function routeFixture(t) {
+function routeFixture(t, options = {}) {
   const coordinatorRoute = { provider: 'test', model: 'base', reasoningEffort: 'max' }
   const session = { header: { id: 'root' } }
   const root = { id: 'root', session, status: 'idle', model: { current: () => coordinatorRoute },
     steer() {}, followup() {} }
-  const starts = [], resolvedRoutes = []
+  const starts = [], resolvedRoutes = [], sent = []
+  const extraAgents = new Map()
   let seq = 0
   let state = projection.init(session.header, 0)
   state = projection.apply(state, { seq: seq++, type: 'subagent/model-selection-policy', data: {
     allowedModels: [{ provider: 'test', model: 'base' }, { provider: 'test', model: 'fast' }],
   } })
   const ctx = {
-    agents: { list: () => [root], get: id => id === 'root' ? root : undefined },
+    agents: { list: () => [root, ...extraAgents.values()],
+      get: id => id === 'root' ? root : extraAgents.get(id) },
     sessions: { flush: async () => true },
     logger: { warn() {} },
     llm: {
@@ -27,19 +31,21 @@ function routeFixture(t) {
       getProvider: () => ({}),
       resolveMaxDepth: () => 1,
       async startActivation(spec) {
-        starts.push({ label: spec.label, agentOptions: spec.agentOptions })
+        starts.push({ label: spec.label, agentOptions: spec.agentOptions, agentPreset: spec.agentPreset })
         return { childId: spec.childId, result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => {} }
       },
-      async sendMessage() { return 'accepted' },
+      async sendMessage(_, id, content) { sent.push({ id, text: content[0].text }); return 'accepted' },
       interrupt() {},
     },
   }
   const append = (_, type, data) => {
     state = projection.apply(state, { seq: seq++, type, ignorable: true, data: structuredClone(data) })
   }
-  const rt = new SwarmRuntime(ctx, { stateOf: () => state }, 60_000, append)
+  let currentConfig = normalizeConfig(options.config ?? {})
+  const rt = new SwarmRuntime(ctx, { stateOf: () => state }, 60_000, append, () => currentConfig)
   t.after(() => rt.dispose())
-  return { rt, root, starts, resolvedRoutes, coordinatorRoute }
+  return { rt, ctx, root, starts, resolvedRoutes, sent, extraAgents, coordinatorRoute,
+    getConfig: () => currentConfig, setRawConfig: next => { currentConfig = next } }
 }
 
 test('an automatic start validates explicit routes but only proposes the roster', async t => {
@@ -78,4 +84,199 @@ test('the manual followup path still staffs and activates members directly', asy
   assert.deepEqual(byName(result.board, 'inherited').route, f.coordinatorRoute)
   assert.deepEqual(byName(result.board, 'verifier').route, f.coordinatorRoute)
   assert.deepEqual(f.starts.map(start => start.label), ['@override', '@inherited'])
+})
+
+// ---- 0.9.72：角色默认路由（verifierRoute / auditorRoute / narratorRoute） ----
+
+test('auto-staffed verifiers use configured verifierRoute (explicit) while workers keep inherited routing', async t => {
+  const verifierRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const config = {
+    verifierRoute,
+    rules: [{ id: 'routing', name: 'Routing', keywords: ['api'], workers: [
+      { name: 'worker-a', brief: 'Do A', provider: '', model: '' },
+    ] }],
+  }
+  const f = routeFixture(t, { config })
+  const result = await f.rt.startConfigured(f.root, 'Fix API', [], config)
+  assert.equal(result.mode, 'auto')
+  const verifier = byName(result.board, 'verifier')
+  assert.deepEqual(verifier.route, verifierRoute, '验收者使用配置的 verifierRoute')
+  assert.equal(verifier.routeOrigin, 'explicit', '配置默认路由按显式来源记录')
+  const worker = byName(result.board, 'worker-a')
+  assert.deepEqual(worker.route, f.coordinatorRoute, '普通 worker 仍继承协调者')
+  assert.equal(worker.routeOrigin, 'inherited')
+  assert.ok(f.resolvedRoutes.some(route => JSON.stringify(route) === JSON.stringify(verifierRoute)),
+    '配置的 verifierRoute 在开板前经过 catalog/call-config 预检')
+})
+
+test('swarm_assign applies configured verifierRoute/auditorRoute and lets explicit routes win', async t => {
+  const verifierRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const auditorRoute = { provider: 'test', model: 'fast' }
+  const explicitVerifier = { provider: 'test', model: 'base', reasoningEffort: 'high' }
+  const f = routeFixture(t, { config: { verifierRoute, auditorRoute } })
+  const tools = new Map()
+  f.ctx.tools = {
+    register(tool, options) { tools.set(tool.name, { tool, options }) }, guard() {}, get() { return undefined },
+  }
+  f.ctx.systemPrompt = { section() {}, getSectionOrder() { return 0 } }
+  registerSwarmTools(f.ctx, f.rt, { mode: { enabled: () => true } })
+  f.rt.start(f.root, 'Manual', [])
+  const assignment = tools.get('swarm_assign').tool
+  await assignment.execute({
+    workers: [
+      { name: 'worker-a', brief: 'Do A' },
+      { name: 'audit-a', role: 'auditor', brief: 'Audit A' },
+    ],
+  }, { agent: f.root, signal: new AbortController().signal })
+  const first = f.rt.board(f.root)
+  assert.deepEqual(byName(first, 'verifier').route, verifierRoute, '未显式传 verifier_route 时用配置默认')
+  assert.equal(byName(first, 'verifier').routeOrigin, 'explicit')
+  assert.deepEqual(byName(first, 'audit-a').route, auditorRoute, 'auditor 未显式给 route 时用 auditorRoute')
+  assert.equal(byName(first, 'audit-a').routeOrigin, 'explicit')
+  assert.deepEqual(byName(first, 'worker-a').route, f.coordinatorRoute, '普通 worker 不受角色默认路由影响')
+  assert.equal(byName(first, 'worker-a').routeOrigin, 'inherited')
+
+  // 第二轮：显式 verifier_route 覆盖配置默认；显式 auditor/worker route 也各自优先。
+  const second = routeFixture(t, { config: { verifierRoute, auditorRoute } })
+  const secondTools = new Map()
+  second.ctx.tools = {
+    register(tool, options) { secondTools.set(tool.name, { tool, options }) }, guard() {}, get() { return undefined },
+  }
+  second.ctx.systemPrompt = { section() {}, getSectionOrder() { return 0 } }
+  registerSwarmTools(second.ctx, second.rt, { mode: { enabled: () => true } })
+  second.rt.start(second.root, 'Manual', [])
+  const explicit = { provider: 'test', model: 'fast', reasoningEffort: 'high' }
+  await secondTools.get('swarm_assign').tool.execute({
+    workers: [
+      { name: 'worker-b', brief: 'Do B', route: explicit },
+      { name: 'audit-b', role: 'auditor', brief: 'Audit B', route: explicit },
+    ],
+    verifier_route: explicitVerifier,
+  }, { agent: second.root, signal: new AbortController().signal })
+  const board = second.rt.board(second.root)
+  assert.deepEqual(byName(board, 'verifier').route, explicitVerifier, '显式 verifier_route 优先于配置 verifierRoute')
+  assert.equal(byName(board, 'verifier').routeOrigin, 'explicit')
+  assert.deepEqual(byName(board, 'audit-b').route, explicit, '显式 auditor route 优先于 auditorRoute')
+  assert.deepEqual(byName(board, 'worker-b').route, explicit)
+})
+
+test('runtime rejects configured role routes that became blocked', async t => {
+  const f = routeFixture(t)
+  f.rt.start(f.root, 'Blocked defaults', [])
+  const board = f.rt.board(f.root)
+  const fast = { provider: 'test', model: 'fast' }
+  const delta = plan(board, { workers: [
+    { name: 'solo', brief: 'Solo' },
+    { name: 'audit-solo', role: 'auditor', brief: 'Audit Solo' },
+  ] }, undefined, 'inherited', { verifierRoute: fast, auditorRoute: fast })
+  assert.throws(() => f.rt.validateAssignments(board, delta, { maxWorkersPerRound: 8, blockedModels: ['test/fast'] }),
+    /Model test\/fast is blocked for this Whale Pod/)
+  assert.doesNotThrow(() => f.rt.validateAssignments(board, delta, { maxWorkersPerRound: 8, blockedModels: [] }))
+})
+
+test('a configured narratorRoute is stored on the narrator and passed to startActivation', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const f = routeFixture(t, { config: { narrator: true, narratorRoute } })
+  f.rt.start(f.root, 'Narrator route', [])
+  const narrator = byName(f.rt.board(f.root), 'assistant')
+  assert.equal(narrator.role, 'narrator')
+  assert.deepEqual(narrator.route, narratorRoute, '配置的 narratorRoute 落在成员上')
+  assert.equal(narrator.routeOrigin, 'explicit')
+  // 只有 goal 时 narrator 不启动。简报触发首次启动。
+  assert.deepEqual(f.starts, [])
+  await f.rt.publish(f.root, f.rt.board(f.root).id, plan(f.rt.board(f.root), {
+    workers: [{ name: 'fix-1', brief: 'Do the fix' }],
+  }))
+  const start = f.starts.find(spec => spec.label === '@assistant')
+  assert.ok(start, '简报触发 narrator 启动')
+  assert.deepEqual(start.agentOptions, narratorRoute, '启动参数 agentOptions 使用配置路由')
+  assert.equal(start.agentPreset, 'whale-assistant', '只读 preset 仍然生效')
+  // narrator 不进入交付成员：人数/验收门禁都只数 worker/auditor。
+  const board = f.rt.board(f.root)
+  assert.equal(f.rt.roundNote(f.root), 'The current roster has 1 retained worker. Use swarm_board to check their assignments.')
+  assert.throws(() => finish(board, 'done'), /Independent verification pending: @fix-1$/)
+})
+
+test('an unauthorized narratorRoute pauses the narrator explicitly and never falls back to another model', async t => {
+  const narratorRoute = { provider: 'test', model: 'foreign' }
+  const f = routeFixture(t, { config: { narrator: true, narratorRoute } })
+  f.rt.start(f.root, 'Narrator unauthorized', [])
+  await f.rt.publish(f.root, f.rt.board(f.root).id, plan(f.rt.board(f.root), {
+    workers: [{ name: 'fix-1', brief: 'Do the fix' }],
+  }))
+  const narrator = byName(f.rt.board(f.root), 'assistant')
+  assert.equal(narrator.state, 'paused', '未授权的 narrator 路由让解读助理暂停')
+  assert.match(narrator.fault, /no authorized DSH child model route for test\/foreign/)
+  assert.deepEqual(narrator.route, narratorRoute, '路由保持原样，不偷偷换成继承模型')
+  assert.equal(f.starts.some(spec => spec.label === '@assistant'), false, '未授权路由绝不以别的模型启动')
+  assert.equal(byName(f.rt.board(f.root), 'fix-1').started, true, 'worker 不受 narrator 配置失败影响')
+})
+
+test('startConfigured preflights a configured narratorRoute and rejects an unauthorized route before opening a board', async t => {
+  const narratorRoute = { provider: 'test', model: 'foreign' }
+  const config = { narrator: true, narratorRoute }
+  const f = routeFixture(t, { config })
+  await assert.rejects(f.rt.startConfigured(f.root, 'Fix API', [], config),
+    /no authorized DSH child model route for test\/foreign/)
+  assert.equal(f.rt.board(f.root), null, '未授权 narratorRoute 在开板前就拒绝，不留活动板')
+  assert.deepEqual(f.starts, [])
+})
+
+test('blockedModels still applies when an existing narrator route is later blocked', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast' }
+  const f = routeFixture(t, { config: { narrator: true, narratorRoute } })
+  f.rt.start(f.root, 'Narrator blocked later', [])
+  const board = f.rt.board(f.root)
+  assert.deepEqual(byName(board, 'assistant').route, narratorRoute)
+  // 模拟运行中策略变更：新 blockedModels 命中既有成员的路由（配置保存层也会拒绝新保存的
+  // 冲突组合；这里验证运行时对所有生效路径的兜底校验）。
+  const next = { ...f.getConfig(), blockedModels: ['test/fast'] }
+  delete next.narratorRoute
+  f.setRawConfig(next)
+  await f.rt.publish(f.root, board.id, plan(board, { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const narrator = byName(f.rt.board(f.root), 'assistant')
+  assert.equal(narrator.state, 'paused')
+  assert.match(narrator.fault, /Model test\/fast is blocked for this Whale Pod/)
+  assert.equal(f.starts.some(spec => spec.label === '@assistant'), false)
+})
+
+test('narrator restore and wake re-apply its configured route, pausing when it is no longer allowed', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const f = routeFixture(t, { config: { narrator: true, narratorRoute } })
+  f.rt.start(f.root, 'Narrator restore', [])
+  await f.rt.publish(f.root, f.rt.board(f.root).id, plan(f.rt.board(f.root), {
+    workers: [{ name: 'fix-1', brief: 'Do the fix' }],
+  }))
+  const narrator = byName(f.rt.board(f.root), 'assistant')
+  assert.equal(narrator.started, true)
+  let currentRoute = { provider: 'test', model: 'base' }
+  const selected = []
+  const live = {
+    id: narrator.id,
+    session: { header: { origin: 'subagent', parentSession: 'root' } },
+    status: 'idle',
+    model: { current: () => currentRoute, select(route) { currentRoute = route; selected.push(route) } },
+  }
+  f.extraAgents.set(narrator.id, live)
+
+  // 冷恢复：活会话停在协调者模型时，restore 把它拉回配置路由。
+  f.rt.restore(live)
+  assert.deepEqual(currentRoute, narratorRoute, '恢复时套用配置路由')
+  assert.deepEqual(selected, [narratorRoute])
+
+  // 唤醒：已启动的 narrator 走 sendMessage，唤醒前同样校正模型。
+  currentRoute = { provider: 'test', model: 'base' }
+  await f.rt.publish(f.root, f.rt.board(f.root).id, message(f.rt.board(f.root), 'user', '@assistant 再讲一遍'))
+  assert.deepEqual(currentRoute, narratorRoute, '唤醒前重新套用配置路由')
+  assert.ok(f.sent.some(item => item.id === narrator.id), 'narrator 被唤醒')
+
+  // 路由后来被禁用：恢复时明确暂停，不会悄悄换回别的模型。
+  f.setRawConfig({ ...f.getConfig(), blockedModels: ['test/fast'] })
+  const before = selected.length
+  currentRoute = { provider: 'test', model: 'base' }
+  f.rt.restore(live)
+  assert.equal(selected.length, before, '不再允许的路由不会被重新选中')
+  const paused = byName(f.rt.board(f.root), 'assistant')
+  assert.equal(paused.state, 'paused')
+  assert.match(paused.fault, /Model test\/fast is blocked for this Whale Pod/)
 })

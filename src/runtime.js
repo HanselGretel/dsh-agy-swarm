@@ -85,6 +85,9 @@ const isChild = member => member.role === 'worker' || member.role === 'verifier'
 // isChild 仍然只算交付角色（投递、统计、空轮、收队都不含 narrator）；
 // hasChildSession 才是「这个成员底下真的挂着一个子会话，收队/重启要一起处理」。
 const hasChildSession = member => isChild(member) || member.role === 'narrator'
+// 显式路由准入也覆盖 narrator：它有真实子会话，配置的 narratorRoute 必须过宿主允许列表，
+// 不能因为 isChild 不含它而冒充继承绕过校验。它仍不计入交付人数/进度/收队门禁。
+const explicitRouteGate = member => isChild(member) || member.role === 'narrator'
 // A child that still counts as present: a retired (killed) worker does not keep a round alive.
 const liveChild = board => board.members.some(m => isChild(m) && m.state !== 'killed')
 const sameRoute = (a, b) => a && b && a.provider === b.provider && a.model === b.model
@@ -274,8 +277,10 @@ export class SwarmRuntime {
     // 解读助理在 openBoard 之后、写入之前加入：不经 plan()/swarm_assign，不占
     // maxWorkersPerRound，不需要 brief/report/verifier。只有配置明确 narrator === true 时
     // 才创建（normalizeConfig 缺省为关闭，直接构造 runtime 的旧测试不受影响）。
-    if (this.policy().narrator === true && !board.members.some(m => m.name === 'assistant')) {
-      board.members.push(narratorMember())
+    const policy = this.policy()
+    if (policy.narrator === true && !board.members.some(m => m.name === 'assistant')) {
+      // 配置了 narratorRoute 时把路由与显式来源落在成员上：启动/恢复/唤醒都据此校验并传参。
+      board.members.push(narratorMember(policy.narratorRoute))
     }
     this.appendRecord(root.session, EVENT, { version: 1, rootId: root.id, boardId: board.id, open: board })
     if (active) this.roundNotes.delete(active.id)
@@ -350,11 +355,27 @@ export class SwarmRuntime {
     const assignment = resolveAutoAssignment(config, objective, { downgradeQuestions: delivery === 'prompt' })
     // Both automatic and coordinator-only followup paths inherit the root route.
     assertRouteAllowed(root.model.current(), assignment.config.blockedModels ?? [])
+    // The narrator is added by open() from the live policy. A configured narratorRoute is an
+    // explicit selection and must pass the same authorization + catalog preflight as any
+    // other configured route before a board is created. A bad route fails loudly here; it is
+    // never silently replaced by the coordinator/inherited model.
+    const narratorPolicy = this.policy()
+    const narratorRoute = narratorPolicy.narrator === true ? narratorPolicy.narratorRoute : undefined
+    if (narratorRoute) await this.validateRoute(root, narratorRoute, signal)
     if (assignment.mode === 'followup') return this.start(root, objective, attachments, delivery)
+    const roleRoutes = { verifierRoute: assignment.config.verifierRoute, auditorRoute: assignment.config.auditorRoute }
     const routes = new Map(assignment.workers.filter(worker => worker.route).map(worker => {
       const route = worker.route
       return [JSON.stringify([route.provider, route.model, route.reasoningEffort]), route]
     }))
+    // 提案阶段（delivery: 'prompt'）不创建成员，因此只预检会被实际采用的配置默认路由。
+    const createsMembers = delivery !== 'prompt'
+    for (const route of [
+      ...(createsMembers && roleRoutes.verifierRoute ? [roleRoutes.verifierRoute] : []),
+      ...(createsMembers && roleRoutes.auditorRoute && assignment.workers.some(worker => worker.role === 'auditor') ? [roleRoutes.auditorRoute] : []),
+    ]) {
+      if (route) routes.set(JSON.stringify([route.provider, route.model, route.reasoningEffort]), route)
+    }
     // Reject unauthorized or unavailable configured routes before creating a board.
     await Promise.all([...routes.values()].map(route => this.validateRoute(root, route, signal)))
     const defaultSelection = await this.resolveDefaultRoute(root, signal)
@@ -380,7 +401,7 @@ export class SwarmRuntime {
     const board = this.open(root, objective, candidate => {
       delta = proposing
         ? { posts: [note(LEAD, [], 'post', proposalText(assignment, defaultSelection.route))] }
-        : plan(candidate, { workers: assignment.workers }, defaultSelection.route, defaultSelection.origin)
+        : plan(candidate, { workers: assignment.workers }, defaultSelection.route, defaultSelection.origin, roleRoutes)
       if (proposing) return
       // A caller can supply a narrower initial policy. A live edit supersedes it.
       if (initialPolicy.maxWorkersPerRound === policy.maxWorkersPerRound &&
@@ -491,12 +512,13 @@ export class SwarmRuntime {
     // have no origin marker: a route different from the coordinator fails closed as explicit.
     const origin = member.routeOrigin ?? (member.route && !sameRoute(member.route, root.model.current())
       ? 'explicit' : 'inherited')
-    if (isChild(member) && origin === 'explicit' && member.route) {
+    const explicitGate = explicitRouteGate(member)
+    if (explicitGate && origin === 'explicit' && member.route) {
       this.assertRouteAuthorized(root, member.route)
     }
     if (liveRoute && !sameRoute(liveRoute, effectiveRoute)) {
       assertRouteAllowed(liveRoute, this.policy().blockedModels ?? [])
-      if (isChild(member)) this.assertRouteAuthorized(root, liveRoute)
+      if (explicitGate) this.assertRouteAuthorized(root, liveRoute)
     }
   }
 
@@ -657,6 +679,18 @@ export class SwarmRuntime {
         } else {
           // Native selection and the board projection can be briefly out of sync; either one may block.
           this.assertMemberRouteAllowed(root, m)
+          if (m.role === 'narrator' && m.route) {
+            // 已启动的解读助理经 sendMessage 唤醒，不会重新携带 agentOptions：唤醒前把活会话
+            // 拉回成员上保存的配置路由，保证每一轮确实使用配置的模型与推理强度。
+            const live = this.ctx.agents.get(m.id)
+            const currentRoute = live?.model?.current?.()
+            if (live && (!sameRoute(currentRoute, m.route) || !sameEffort(currentRoute, m.route))) {
+              if (typeof this.ctx.subagents.selectModel === 'function') {
+                await this.ctx.subagents.selectModel(m.id, m.route, { kind: 'ancestor', agent: root }, signal)
+                signal.throwIfAborted()
+              } else if (typeof live.model?.select === 'function') live.model.select(m.route)
+            }
+          }
           if (m.started) {
             await this.ctx.subagents.sendMessage(root, m.id, blocks(text), { signal })
           } else {
@@ -897,6 +931,19 @@ export class SwarmRuntime {
         const current = agent.model.current()
         if (!sameRoute(current, route) || !sameEffort(current, route)) agent.model.select(route)
         this.change(parent, parentBoard.id, { update: [{ id: m.id, pendingRoute: false }] })
+      }
+      if (m.role === 'narrator' && m.route) {
+        // narrator 的配置路由保存在成员上：冷恢复/重启后若活会话停在别的模型，放行前把它
+        // 拉回配置路由；授权或黑名单拒绝时暂停，绝不静默改用另一个模型。
+        try { this.assertMemberRouteAllowed(parent, m) }
+        catch (error) {
+          this.pause(parent, parentBoard.id, m, faultText(error))
+          return
+        }
+        const current = agent.model?.current?.()
+        if (!sameRoute(current, m.route) || !sameEffort(current, m.route)) {
+          if (typeof agent.model?.select === 'function') agent.model.select(m.route)
+        }
       }
       if (!this.epochs.has(m.id)) this.epochs.set(m.id, { root: parent })
       if (m.isolated) this.recordCheckout(agent, parent, parentBoard, m)

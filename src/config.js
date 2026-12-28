@@ -68,6 +68,33 @@ function normalizeWorker(input, path) {
   return worker
 }
 
+/**
+ * Optional default route for one built-in role (narrator / verifier / auditor).
+ *
+ * Absent, null, an empty string or an empty provider/model pair all mean "no configured
+ * default" and are omitted from the normalized configuration, so old configurations stay
+ * byte-identical. A route is always validated as a whole and subject to the same
+ * blockedModels policy as worker routes.
+ */
+function normalizeRoleRoute(value, field, blockedModels) {
+  if (value === undefined || value === null || value === '') return undefined
+  if (!isObject(value)) fail(`${field} must be an object with provider, model and optional reasoningEffort.`)
+  const provider = text(value.provider ?? '', `${field}.provider`, LIMITS.provider, false)
+  const model = text(value.model ?? '', `${field}.model`, LIMITS.model, false)
+  const reasoningEffort = value.reasoningEffort === undefined || value.reasoningEffort === null ? undefined
+    : text(value.reasoningEffort, `${field}.reasoningEffort`, LIMITS.reasoningEffort, false)
+  const missing = missingRouteField({ provider, model, reasoningEffort })
+  if (missing === 'provider' || missing === 'model') {
+    fail(`${field}: provider and model must either both be set or both be empty to use the default route.`)
+  }
+  if (missing === 'reasoningEffort') fail(`${field}.reasoningEffort requires an explicit provider and model.`)
+  if (!provider && !model) return undefined
+  const route = { provider, model }
+  if (reasoningEffort) route.reasoningEffort = reasoningEffort
+  try { assertRouteAllowed(route, blockedModels) } catch (error) { fail(`${field}: ${error.message}`) }
+  return route
+}
+
 /** Validate and return a complete, fresh configuration with stable rule ids. */
 export function normalizeConfig(input) {
   if (input === undefined) input = {}
@@ -142,6 +169,10 @@ export function normalizeConfig(input) {
   })
   for (const group of groups) if (workerNames.has(group)) fail(`group collides with worker name: ${group}`)
   const config = { quietMs, autoAssign, narrator, blockedModels, maxWorkersPerRound, rules }
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+    const route = normalizeRoleRoute(input[field], field, blockedModels)
+    if (route) config[field] = route
+  }
   if (Buffer.byteLength(JSON.stringify(config), 'utf8') > LIMITS.configBytes) {
     fail(`serialized config exceeds ${LIMITS.configBytes} bytes.`)
   }

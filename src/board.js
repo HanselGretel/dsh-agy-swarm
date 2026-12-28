@@ -190,10 +190,12 @@ export function openBoard(root, objective) {
  * numbering, no report/verifier duties. It exists so the user always has a subagent conversation
  * that explains the board in plain language; everything else excludes role `narrator`.
  */
-export function narratorMember() {
+export function narratorMember(route) {
   return member('assistant', 'narrator',
     '只读解读助理：读取共享讨论板，把进展、证据与验收结论用平实中文向用户解释。不执行任务、不发帖、不验收。',
-    { displayName: '解读助理' })
+    // 配置了 narratorRoute 时，解读助理带着显式路由启动（受宿主允许列表与黑名单约束）。
+    // 留空则保持原样：不带 route，沿用既有默认行为。
+    { displayName: '解读助理', ...(route ? { route: { ...route }, routeOrigin: 'explicit' } : {}) })
 }
 
 export function nonblank(value, field) {
@@ -234,7 +236,12 @@ function assertOwnershipFree(board, batch) {
 }
 
 // Commit all assignments and public briefs before any child can read the board.
-export function plan(board, args, defaultRoute, defaultOrigin = 'inherited') {
+export function plan(board, args, defaultRoute, defaultOrigin = 'inherited', roleRoutes = {}) {
+  // 配置里的角色默认路由（verifierRoute / auditorRoute）：优先于协调者继承/宿主默认，
+  // 低于本次调用显式给出的 verifier_route / worker.route。它们按显式路由记录来源，
+  // 因而必须像显式选择一样通过宿主允许列表与 blockedModels 校验。
+  const configuredVerifierRoute = roleRoutes?.verifierRoute
+  const configuredAuditorRoute = roleRoutes?.auditorRoute
   if (!Array.isArray(args.workers) || !args.workers.length) throw new Error('Supply at least one worker.')
   const existing = new Set(board.members.map(m => m.name))
   const groups = new Set(board.members.map(m => m.group).filter(Boolean))
@@ -279,10 +286,12 @@ export function plan(board, args, defaultRoute, defaultOrigin = 'inherited') {
       ?? batch[0]?.name ?? '').trim().slice(0, 16)
     const verifierDisplayName = explicitLabel ? explicitLabel.slice(0, 24)
       : batchLabel ? `验收 · ${batchLabel}`.slice(0, 24) : ''
+    const verifierRouteChosen = args.verifier_route || configuredVerifierRoute || defaultRoute
+    const verifierRouteExplicit = Boolean(args.verifier_route || configuredVerifierRoute)
     const verifierFields = {
       ...(verifierDisplayName && { displayName: verifierDisplayName }),
-      ...((args.verifier_route || defaultRoute) ? { route: args.verifier_route ?? defaultRoute,
-        routeOrigin: args.verifier_route ? 'explicit' : defaultOrigin } : {}),
+      ...(verifierRouteChosen ? { route: verifierRouteChosen,
+        routeOrigin: verifierRouteExplicit ? 'explicit' : defaultOrigin } : {}),
     }
     // 验收的价值在于「独立判断」，不在于「独立重做」。旧文案要求 exercise the stated acceptance
     // criteria，结果验收者把作者已经给出证据的环境事实（哈希、版本、安装路径）和整轮测试重演一遍，
@@ -359,9 +368,10 @@ export function plan(board, args, defaultRoute, defaultOrigin = 'inherited') {
   for (const spec of auditorSpecs) {
     const fields = { reviewer: LEAD, briefNo: board.posts.length + posts.length + 1 }
     if (spec.displayName) fields.displayName = String(spec.displayName).slice(0, 24)
-    if (spec.route || defaultRoute) {
-      fields.route = spec.route ?? defaultRoute
-      fields.routeOrigin = spec.route ? 'explicit' : defaultOrigin
+    const auditorRouteChosen = spec.route || configuredAuditorRoute || defaultRoute
+    if (auditorRouteChosen) {
+      fields.route = auditorRouteChosen
+      fields.routeOrigin = (spec.route || configuredAuditorRoute) ? 'explicit' : defaultOrigin
     }
     if (spec.group) {
       fields.group = validAlias(spec.group)

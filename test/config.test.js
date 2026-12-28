@@ -219,3 +219,71 @@ test('auto assignment carries displayName into the board plan (0.7.1 root-cause 
   assert.equal(assignment.workers[0].displayName, '前端实现')
   assert.equal('displayName' in assignment.workers[1], false, '没有显示名的成员不会伪造一个空字段')
 })
+
+// 0.9.72：角色默认模型/推理强度配置。旧配置缺这三个字段时规范化结果必须完全不变；
+// 只有显式设置了路由才会出现在 normalized config 里。
+test('role default routes normalize, trim and omit unset forms without touching old configs', () => {
+  const legacy = normalizeConfig({ rules: [rule()] })
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+    assert.equal(field in legacy, false, '旧配置不应被默认路由字段污染')
+    assert.equal(field in normalizeConfig(), false)
+  }
+  const config = normalizeConfig({
+    narratorRoute: { provider: ' test ', model: ' fast ', reasoningEffort: ' high ' },
+    verifierRoute: { provider: 'test', model: 'base', reasoningEffort: '   ' },
+    auditorRoute: { provider: 'test', model: 'base', reasoningEffort: 'low' },
+  })
+  assert.deepEqual(config.narratorRoute, { provider: 'test', model: 'fast', reasoningEffort: 'high' })
+  assert.deepEqual(config.verifierRoute, { provider: 'test', model: 'base' }, '空白 effort 视为未设置')
+  assert.deepEqual(config.auditorRoute, { provider: 'test', model: 'base', reasoningEffort: 'low' })
+  assert.deepEqual(normalizeConfig(JSON.parse(JSON.stringify(config))), config, '规范化结果可无损往返')
+
+  for (const value of [undefined, null, '', {}, { provider: '', model: '' },
+    { provider: '  ', model: '\t', reasoningEffort: '  ' }]) {
+    const normalized = normalizeConfig({ narratorRoute: value, verifierRoute: value, auditorRoute: value })
+    for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+      assert.equal(field in normalized, false, `${field} 未设置/空值必须从 normalized config 省略`)
+    }
+  }
+})
+
+test('role default routes require provider+model pairs, explicit effort dependency and limits', () => {
+  for (const [field, value] of [
+    ['narratorRoute', { provider: 'test' }],
+    ['verifierRoute', { model: 'fast' }],
+    ['auditorRoute', { provider: 'test', model: '' }],
+  ]) {
+    assert.throws(() => normalizeConfig({ [field]: value }),
+      new RegExp(`${field}: provider and model must either both be set or both be empty`))
+  }
+  assert.throws(() => normalizeConfig({ narratorRoute: { reasoningEffort: 'high' } }),
+    /narratorRoute\.reasoningEffort requires an explicit provider and model/)
+  assert.doesNotThrow(() => normalizeConfig({ verifierRoute: { provider: 'test', model: 'fast', reasoningEffort: 'high' } }),
+    '完整路由不应抛错')
+  assert.throws(() => normalizeConfig({ auditorRoute: { provider: 'test', model: 'fast', reasoningEffort: 7 } }),
+    /auditorRoute\.reasoningEffort must be a string/)
+  for (const bad of [42, true, ['test', 'fast'], 'yes']) {
+    assert.throws(() => normalizeConfig({ narratorRoute: bad }),
+      /narratorRoute must be an object with provider, model and optional reasoningEffort/)
+  }
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+    assert.throws(() => normalizeConfig({ [field]: { provider: 'p'.repeat(LIMITS.provider + 1), model: 'm' } }),
+      new RegExp(`${field}\\.provider exceeds ${LIMITS.provider} characters`))
+    assert.throws(() => normalizeConfig({ [field]: { provider: 'p', model: 'm'.repeat(LIMITS.model + 1) } }),
+      new RegExp(`${field}\\.model exceeds ${LIMITS.model} characters`))
+    assert.throws(() => normalizeConfig({ [field]: { provider: 'p', model: 'm',
+      reasoningEffort: 'e'.repeat(LIMITS.reasoningEffort + 1) } }),
+      new RegExp(`${field}\\.reasoningEffort exceeds ${LIMITS.reasoningEffort} characters`))
+  }
+})
+
+test('role default routes are rejected when blocked and the error names the field path', () => {
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+    assert.throws(() => normalizeConfig({ blockedModels: ['test/base'], [field]: { provider: 'test', model: 'base' } }), {
+      message: `Invalid swarm configuration: ${field}: Model test/base is blocked for this Whale Pod. Remove it from blockedModels or pick another model.`,
+    })
+    // 黑名单区分大小写：大小写不同不算命中。
+    assert.deepEqual(normalizeConfig({ blockedModels: ['TEST/BASE'], [field]: { provider: 'test', model: 'base' } })[field],
+      { provider: 'test', model: 'base' })
+  }
+})

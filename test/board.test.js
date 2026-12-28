@@ -771,3 +771,77 @@ test('旧板缺新字段仍可回放并完成（不因升级永久卡死）', ()
   assert.equal(currentPass(byName(board, 'fix-1'), indexHistory(board).forMember(byName(board, 'fix-1'))), true)
   assert.equal(finish(board, 'legacy round still completes').phase, 'complete')
 })
+
+// 0.9.72：角色默认路由在 plan() 中的优先级：显式路由 > 配置默认路由（标 explicit）>
+// 既有 defaultRoute/defaultOrigin。普通 worker 的路由规则不受 auditorRoute 影响。
+test('plan(): configured verifier/auditor routes apply only when the member has no explicit route', () => {
+  const inherited = { provider: 'test', model: 'base', reasoningEffort: 'max' }
+  const configVerifier = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const configAuditor = { provider: 'test', model: 'fast' }
+  const explicit = { provider: 'test', model: 'fast', reasoningEffort: 'high' }
+
+  const j = journal()
+  j.append(plan(j.board, { workers: [
+    { name: 'worker-a', brief: 'A' },
+    { name: 'audit-a', role: 'auditor', brief: 'Audit A' },
+  ] }, inherited, 'inherited', { verifierRoute: configVerifier, auditorRoute: configAuditor }))
+  const verifier = byName(j.board, 'verifier')
+  assert.deepEqual(verifier.route, configVerifier, '自动创建的验收者默认使用配置的 verifierRoute')
+  assert.equal(verifier.routeOrigin, 'explicit', '配置默认路由按显式来源记录，受宿主允许列表校验')
+  const worker = byName(j.board, 'worker-a')
+  assert.deepEqual(worker.route, inherited, '普通 worker 仍走 defaultRoute，不受 auditorRoute 影响')
+  assert.equal(worker.routeOrigin, 'inherited')
+  const auditor = byName(j.board, 'audit-a')
+  assert.deepEqual(auditor.route, configAuditor, '未显式给 route 的 auditor 默认使用 auditorRoute')
+  assert.equal(auditor.routeOrigin, 'explicit')
+
+  // 显式路由优先于配置默认。
+  const explicitBoard = journal()
+  explicitBoard.append(plan(explicitBoard.board, {
+    workers: [
+      { name: 'worker-b', brief: 'B', route: explicit },
+      { name: 'audit-b', role: 'auditor', brief: 'Audit B', route: explicit },
+    ],
+    verifier_route: explicit,
+  }, inherited, 'inherited', { verifierRoute: configVerifier, auditorRoute: configAuditor }))
+  for (const name of ['verifier', 'worker-b', 'audit-b']) {
+    assert.deepEqual(byName(explicitBoard.board, name).route, explicit, `${name} 的显式路由优先`)
+    assert.equal(byName(explicitBoard.board, name).routeOrigin, 'explicit')
+  }
+  // 显式 verifier_route 被给出时，未被显式指定路由的 auditor 仍使用配置默认。
+  const mixed = journal()
+  mixed.append(plan(mixed.board, {
+    workers: [{ name: 'worker-m', brief: 'M' }, { name: 'audit-m', role: 'auditor', brief: 'Audit M' }],
+    verifier_route: explicit,
+  }, inherited, 'inherited', { verifierRoute: configVerifier, auditorRoute: configAuditor }))
+  assert.deepEqual(byName(mixed.board, 'verifier').route, explicit, '显式 verifier_route 覆盖 verifierRoute')
+  assert.deepEqual(byName(mixed.board, 'audit-m').route, configAuditor)
+  assert.equal(byName(mixed.board, 'worker-m').routeOrigin, 'inherited')
+
+  // 多验收者分组同样应用配置默认路由。
+  const many = journal()
+  many.append(plan(many.board, { workers: workers(5) }, inherited, 'inherited', { verifierRoute: configVerifier }))
+  for (const name of ['verifier', 'verifier-2']) {
+    assert.deepEqual(byName(many.board, name).route, configVerifier)
+    assert.equal(byName(many.board, name).routeOrigin, 'explicit')
+  }
+
+  // 未配置角色默认路由时完全沿用旧行为。
+  const plain = journal()
+  plain.append(plan(plain.board, {
+    workers: [{ name: 'worker-c', brief: 'C' }, { name: 'audit-c', role: 'auditor', brief: 'Audit C' }],
+  }, inherited, 'inherited'))
+  for (const name of ['verifier', 'worker-c', 'audit-c']) {
+    assert.deepEqual(byName(plain.board, name).route, inherited)
+    assert.equal(byName(plain.board, name).routeOrigin, 'inherited')
+  }
+  // 连 defaultRoute 都没有时保持无 route 字段（旧板相同）。
+  const none = journal()
+  none.append(plan(none.board, {
+    workers: [{ name: 'worker-d', brief: 'D' }, { name: 'audit-d', role: 'auditor', brief: 'Audit D' }],
+  }))
+  for (const name of ['verifier', 'worker-d', 'audit-d']) {
+    assert.equal('route' in byName(none.board, name), false)
+    assert.equal('routeOrigin' in byName(none.board, name), false)
+  }
+})

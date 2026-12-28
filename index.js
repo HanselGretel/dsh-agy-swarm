@@ -33,6 +33,16 @@ const ruleConfig = z.object({
   keywords: z.array(z.string().max(LIMITS.keyword)).max(LIMITS.keywords).default([]),
   workers: z.array(workerConfig).max(LIMITS.workersPerRule).default([]),
 })
+// 角色默认路由：未设置 / 空串 / 空对象由 normalizeConfig 统一视为未设置并从规范化配置省略。
+// union 里的空串分支让旧的“清空”写法（narratorRoute: ''）通过 schema 再交给 normalizeConfig。
+const roleRouteConfig = z.union([
+  z.object({
+    provider: z.string().max(LIMITS.provider).default(''),
+    model: z.string().max(LIMITS.model).default(''),
+    reasoningEffort: z.string().max(LIMITS.reasoningEffort),
+  }),
+  z.const(''),
+])
 export const Config = z.transform(z.object({
   quietMs: z.natural().max(LIMITS.quietMs).default(DEFAULT_QUIET_MS),
   autoAssign: z.boolean().default(true),
@@ -42,6 +52,9 @@ export const Config = z.transform(z.object({
   blockedModels: z.array(z.string()).max(LIMITS.blockedModels).default([]),
   maxWorkersPerRound: z.natural().min(1).max(LIMITS.maxWorkersPerRound).default(DEFAULT_MAX_WORKERS_PER_ROUND),
   rules: z.array(ruleConfig).max(LIMITS.rules).default([]),
+  narratorRoute: roleRouteConfig,
+  verifierRoute: roleRouteConfig,
+  auditorRoute: roleRouteConfig,
 }), normalizeConfig)
 
 const help = [

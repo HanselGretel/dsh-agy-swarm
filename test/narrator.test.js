@@ -33,6 +33,20 @@ test('assistant 是保留别名：不能被派成执行者', () => {
   assert.equal(isValidAlias('interpreter'), true)
 })
 
+// 0.9.72：配置了 narratorRoute 时解读助理成员带显式路由；留空保持无路由。
+test('narratorMember 可携带配置的显式路由，留空时保持旧形状', () => {
+  const routed = narratorMember({ provider: 'test', model: 'fast', reasoningEffort: 'high' })
+  assert.deepEqual(routed.route, { provider: 'test', model: 'fast', reasoningEffort: 'high' })
+  assert.equal(routed.routeOrigin, 'explicit')
+  assert.equal(routed.role, 'narrator')
+  assert.equal(routed.name, 'assistant')
+  const parsed = projection.wire.viewSchema.safeParse({ ...openBoard(root, 'x'), members: [routed] })
+  assert.equal(parsed.success, true, '带路由的 narrator 成员仍通过 wire schema')
+  const plain = narratorMember()
+  assert.equal('route' in plain, false)
+  assert.equal('routeOrigin' in plain, false)
+})
+
 test('pendingForMember 对 narrator：触发帖语义与合批消费', () => {
   const narrator = { name: 'assistant', role: 'narrator', state: 'waiting', cursor: 0 }
   const post = (no, kind, to = [], text = kind) => ({ no, at: '', from: 'x', to, kind, text })

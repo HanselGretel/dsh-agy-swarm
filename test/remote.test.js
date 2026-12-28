@@ -451,3 +451,100 @@ test('catalog reads use Host lifetime and release their callers when the plugin 
   await Promise.all(checks)
   pending.resolve([])
 })
+
+// 0.9.72：角色默认路由（narratorRoute / verifierRoute / auditorRoute）的保存合并：
+// 旧客户端不发送新字段时保留现值；新客户端显式设置或清空都正确生效。
+test('saveConfig keeps role routes for legacy payloads and updates or clears them for new ones', async t => {
+  const routes = {
+    narratorRoute: { provider: 'test', model: 'fast', reasoningEffort: 'max' },
+    verifierRoute: { provider: 'test', model: 'base', reasoningEffort: 'low' },
+    auditorRoute: { provider: 'test', model: 'fast' },
+  }
+  const f = fixture(t, { config: { ...autoConfig(), ...routes } })
+  assert.deepEqual(f.getConfig().narratorRoute, routes.narratorRoute)
+  // 旧设置页不认识这三个字段：一次只改旧字段的保存不能把新配置抹掉。
+  const legacy = await f.remote.saveConfig({ config: { autoAssign: false, quietMs: 12_000, rules: [] } })
+  assert.equal(legacy.config.quietMs, 12_000)
+  for (const field of Object.keys(routes)) {
+    assert.deepEqual(legacy.config[field], routes[field], `旧 payload 保留 ${field}`)
+    assert.deepEqual(f.getConfig()[field], routes[field])
+  }
+
+  // 新设置页显式设置：trim 后落盘，reasoningEffort 可省略。
+  const updated = await f.remote.saveConfig({ config: {
+    autoAssign: false, quietMs: 12_000, rules: [],
+    narratorRoute: { provider: ' test ', model: ' base ', reasoningEffort: ' high ' },
+    verifierRoute: { provider: 'test', model: 'fast' },
+    auditorRoute: { provider: 'test', model: 'base', reasoningEffort: 'low' },
+  } })
+  assert.deepEqual(updated.config.narratorRoute, { provider: 'test', model: 'base', reasoningEffort: 'high' })
+  assert.deepEqual(updated.config.verifierRoute, { provider: 'test', model: 'fast' })
+  assert.deepEqual(updated.config.auditorRoute, { provider: 'test', model: 'base', reasoningEffort: 'low' })
+
+  // 新设置页显式清空：null / 空 provider+model / 空字符串都视为未设置并从规范配置省略。
+  const cleared = await f.remote.saveConfig({ config: {
+    autoAssign: false, quietMs: 12_000, rules: [],
+    narratorRoute: null, verifierRoute: { provider: '', model: '' }, auditorRoute: '',
+  } })
+  for (const field of Object.keys(routes)) {
+    assert.equal(field in cleared.config, false, `${field} 清空后从配置省略`)
+    assert.equal(field in f.getConfig(), false)
+  }
+  assert.equal(f.edits.length, 3)
+})
+
+test('saveConfig validates role routes (pairing, effort dependency, blockedModels) before persisting', async t => {
+  const f = fixture(t, { config: autoConfig() })
+  const before = f.edits.length
+  for (const [field, value] of [
+    ['narratorRoute', { provider: 'test' }],
+    ['verifierRoute', { model: 'fast' }],
+    ['auditorRoute', { reasoningEffort: 'high' }],
+  ]) {
+    await assert.rejects(f.remote.saveConfig({ config: { ...autoConfig(), [field]: value } }),
+      new RegExp(field + ': provider and model must either both be set|' + field + '\\.reasoningEffort requires an explicit provider and model'))
+  }
+  await assert.rejects(f.remote.saveConfig({ config: {
+    ...autoConfig(), blockedModels: ['test/base'], narratorRoute: { provider: 'test', model: 'base' },
+  } }), {
+    message: 'Invalid swarm configuration: narratorRoute: Model test/base is blocked for this Whale Pod. Remove it from blockedModels or pick another model.',
+  })
+  await assert.rejects(f.remote.saveConfig({ config: {
+    ...autoConfig(), blockedModels: ['test/blocked-role'], verifierRoute: { provider: 'test', model: 'blocked-role' },
+  } }), /verifierRoute: Model test\/blocked-role is blocked for this Whale Pod/)
+  await assert.rejects(f.remote.saveConfig({ config: {
+    ...autoConfig(), blockedModels: ['test/blocked-role'], auditorRoute: { provider: 'test', model: 'blocked-role' },
+  } }), /auditorRoute: Model test\/blocked-role is blocked for this Whale Pod/)
+  assert.equal(f.edits.length, before, '被拒绝的保存不进入编辑器')
+  assert.equal('narratorRoute' in f.getConfig(), false)
+  assert.equal('verifierRoute' in f.getConfig(), false)
+  assert.equal('auditorRoute' in f.getConfig(), false)
+})
+
+test('baseline saves treat a cleared role route as a deletion and still detect concurrent changes', async t => {
+  const initial = normalizeConfig({ ...autoConfig(),
+    narratorRoute: { provider: 'test', model: 'fast' },
+    verifierRoute: { provider: 'test', model: 'base' },
+    auditorRoute: { provider: 'test', model: 'fast', reasoningEffort: 'low' },
+  })
+  const f = fixture(t, { config: initial })
+  // 旧客户端 baseline 与 payload 都不含新字段：三个路由必须原样保留。
+  const legacyBaseline = { quietMs: initial.quietMs, autoAssign: initial.autoAssign, narrator: initial.narrator,
+    blockedModels: initial.blockedModels, maxWorkersPerRound: initial.maxWorkersPerRound, rules: initial.rules }
+  const untouched = await f.remote.saveConfig({ config: { ...legacyBaseline, autoAssign: false }, baseline: legacyBaseline })
+  assert.equal(untouched.config.autoAssign, false)
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+    assert.deepEqual(untouched.config[field], initial[field], `旧 baseline 合并保留 ${field}`)
+  }
+  // 新客户端带 baseline 清空 narratorRoute：作为删除处理，其余路由与旧字段不受影响。
+  const baseline = f.remote.config({}).config
+  const cleared = await f.remote.saveConfig({ config: { ...baseline, autoAssign: false, narratorRoute: null }, baseline })
+  assert.equal('narratorRoute' in cleared.config, false)
+  assert.deepEqual(cleared.config.verifierRoute, initial.verifierRoute)
+  assert.deepEqual(cleared.config.auditorRoute, initial.auditorRoute)
+  // 同一字段在别处被改掉后仍拒绝覆盖。
+  await assert.rejects(f.remote.saveConfig({
+    config: { ...baseline, autoAssign: false, narratorRoute: { provider: 'test', model: 'base' } }, baseline,
+  }), /changed in another editor/)
+  assert.equal(f.edits.length, 2)
+})
