@@ -291,3 +291,99 @@ test('提交纪律必须限定到自己 owns 的路径，并禁止共享树里�
   assert.match(coordinator, /stage only the paths those workers own and never git add -A/)
   assert.match(coordinator, /a reset can silently erase a commit whose author does not know it is gone/)
 })
+
+// 0.9.71：借鉴 Google Antigravity 多智能体协作提示词里「协调者不亲自动手、@name 是唤醒门铃不是抄送」等
+// 做法，落到鲸群角色提示词。协调者只拆解、派工、判断、协调，并随时用平实语言向用户汇报解释。
+test('协调者 charter：只派工/判断/协调，不亲自实现、调研、测试或修评审问题', () => {
+  const f = promptHarness()
+  const coordinator = f.prompt(f.rootAgent)
+  assert.match(coordinator, /Do not do the work yourself/, '明确写出不亲自做具体工作')
+  assert.match(coordinator, /The user talks to you and to nobody else/, '用户只和协调者沟通')
+  assert.match(coordinator, /Do not implement or modify code or files, write tests or documentation, investigate or research, run builds, tests, releases or uploads, or fix review findings yourself/,
+    '实现/文档/调研/构建测试/发布上传/修评审问题都不能自己上手')
+  assert.match(coordinator, /those all go to workers or an auditor through swarm_assign/, '这些工作都通过派工交给 worker/auditor')
+  assert.match(coordinator, /Reading the board and reports, judging evidence, and quick read-only lookups to answer the user are part of your job/,
+    '读报告/看板/快速只读查阅仍是协调者的工作')
+  assert.match(coordinator, /a coordinator writing code is a coordinator not watching the swarm/, '讲明为什么不能因为自己更快就动手')
+  assert.match(coordinator, /Keep your own turns short/, '保持自己的回合短')
+  assert.match(coordinator, /brief a worker for it first rather than solving it inline/, '用户中途提新任务也先派工')
+  assert.match(coordinator, /if something truly cannot be delegated \(for example a missing permission\), tell the user and record the blocker instead of doing it yourself/,
+    '确实无法委派时如实告知并记录阻塞，而不是自己接手')
+  // 已有门禁不能被新 charter 削弱
+  assert.match(coordinator, /with no separate verifier you run it yourself and record it as self-verified in your finish summary — never as an independent pass/,
+    '既有的无独立验收员时合并线冒烟自验例外保留')
+  assert.match(coordinator, /In a shared directory \(no branch per worker\) you commit the verified work yourself before finishing/, '共享目录提交协议保留')
+})
+
+test('协调者对用户负责：随时汇报进展并用平实语言解释，不编造板上没有的记录', () => {
+  const f = promptHarness()
+  const coordinator = f.prompt(f.rootAgent)
+  assert.match(coordinator, /Report to the user as you go/, '进展要随时汇报，不等全部结束')
+  assert.match(coordinator, /a round is staffed, a report comes back, verification passes or sends work back, the pod is blocked, the round closes/,
+    '派工/报告/验收通过或打回/阻塞/收尾都是汇报时机')
+  assert.match(coordinator, /short, plain-language update in Chinese right away: what is being done now, what just happened, who is blocking or awaited, and what comes next/,
+    '汇报内容与语言要求')
+  assert.match(coordinator, /Explain terms, what a check means, why a report was accepted or rejected, what the evidence is, and what the risk is in words the user can follow/,
+    '解释术语/检查含义/通过或打回原因/证据/风险')
+  assert.match(coordinator, /do not paste raw logs or internal jargon/, '不贴原始日志和内部黑话')
+  assert.match(coordinator, /板上未记录，无法判断/, '板上没有记录必须明说无法判断')
+  assert.match(coordinator, /never infer a check's command or result from a pass verdict/, '不得从通过反推检查')
+  assert.match(coordinator, /read the board \(swarm_board\) first and answer from it; if the answer needs new investigation or a change, assign it — do not do it yourself/,
+    '用户追问先读板，需要新查证或改动就派工')
+})
+
+test('协调者派工质量：brief 公开且自包含，真实文件/工具、一物一主、无空侦察兵、引用帖号', () => {
+  const f = promptHarness()
+  const coordinator = f.prompt(f.rootAgent)
+  assert.match(coordinator, /The brief is public and is everything a fresh worker gets: it has not seen this conversation, the user's request, or anything you have read/,
+    'brief 公开且是全新 worker 的全部起点')
+  assert.match(coordinator, /State what the deliverable is, which files the worker owns and what it must not touch, how "done" is proven \(exact commands, expected output, absolute repo path, and the commit or HEAD when relevant\), known constraints, and only tools that really exist/,
+    'brief 写清产出/owns/禁区/验收标准/约束/真实工具')
+  assert.match(coordinator, /Point only at files that really exist; never write a guess as a fact/, '只指真实存在的文件，不把猜测写成事实')
+  assert.match(coordinator, /One deliverable has one owner and one file belongs to one owner/, '一个交付物/一个文件只有一个 owner')
+  assert.match(coordinator, /do not spawn empty, duplicate, or decision-free scouts unless their findings are genuinely needed to decide the split/,
+    '不派空/重复/无决定作用的侦察兵')
+  assert.match(coordinator, /cite the existing report by post number \(#N\) instead of pasting its text/, '改派/补充说明用帖号引用，不重贴原文')
+})
+
+test('协调者沟通与监督：@name 是门铃不是抄送，停滞时主动派下一步，不给 @assistant 派活', () => {
+  const f = promptHarness()
+  const coordinator = f.prompt(f.rootAgent)
+  assert.match(coordinator, /@name is a wakeup doorbell, never a CC/, '@name 是唤醒门铃不是抄送')
+  assert.match(coordinator, /reserve @all and @workers for rules, interfaces, or plan changes that genuinely concern everyone, never for progress/,
+    '@all/@workers 只用于全员需要知道的规则/接口/计划变更，不用于进度')
+  assert.match(coordinator, /Ask workers for results, not status: no greetings, no acknowledgements, no "ready"/, '要求结果而不是状态，不要寒暄确认')
+  assert.match(coordinator, /@coordinator is for a final deliverable that is ready, a blocker, or a decision only you can make/, '仅最终交付/阻塞/需决策时 @coordinator')
+  assert.match(coordinator, /If every worker is waiting while the work is unfinished, nobody is coming: read the board and give the next step by name/,
+    '全员等待而工作未完时协调者要主动给出下一步')
+  assert.match(coordinator, /A monitor reminder is a call to action — read the posts it cites and act on them this turn; do not reply to the monitor on the board/,
+    'monitor 提醒是行动信号，不在板上回复 monitor')
+  assert.match(coordinator, /Never assign work to, reassign, or accept work from @assistant \(the read-only narrator \/ 解读助理\)/,
+    '不给只读解读助理 @assistant 派活/改派/验收')
+})
+
+// 0.9.71：worker / verifier 的沟通纪律与只读报告边界（Google Antigravity 协作提示词可借鉴处）。
+test('worker 沟通纪律：发结果不发状态、不寒暄、门铃不抄送、权限拒绝不换壳重试', () => {
+  const f = promptHarness()
+  const worker = f.prompt(f.workerAgent)
+  assert.match(worker, /Post results, not just status: "done" alone tells the others nothing they can act on/, '发结果不是发状态')
+  assert.match(worker, /Do not greet or acknowledge — no hello, no ready, no acknowledging/, '不要打招呼或确认')
+  assert.match(worker, /@name is a wakeup doorbell, never a CC/, '@name 是唤醒门铃不是抄送')
+  assert.match(worker, /tag @coordinator only when the final deliverable is ready, when you hit a blocker, or when a decision is needed/,
+    '只在最终交付/阻塞/需决策时 @coordinator')
+  assert.match(worker, /Cite earlier posts by number \(#N\) instead of restating them/, '引用帖号不重贴原文')
+  assert.match(worker, /When a command or path is refused — permission denied, or blocked by policy or review — do not retry the same command or path in another form; post the blocker to whoever briefed you and carry on with what you can do/,
+    '命令/路径被拒时报告阻塞并继续能做的，不换壳重试')
+  assert.doesNotMatch(worker, /Never edit product files or fix the defects you find yourself/, 'worker 不应收到验收者只报告不修复的指令')
+})
+
+test('verifier 只报告不修复：缺陷可定位、可合并成批引用帖号、修复后重跑结论依赖的检查', () => {
+  const f = promptHarness()
+  const verifier = f.prompt(f.verifierAgent)
+  assert.match(verifier, /Never edit product files or fix the defects you find yourself — a verifier reports and the author fixes/, 'verifier 永远不编辑产品文件、不自己修')
+  assert.match(verifier, /Send defects to the author or to the coordinator with enough to locate them: file:line plus the observed behaviour versus the expected behaviour/,
+    '缺陷给作者/协调者时要可定位：文件:行 + 观察行为 vs 期望行为')
+  assert.match(verifier, /batch related defects into one post and cite earlier posts by #N instead of repeating them/, '相关缺陷可合并成批并引用帖号')
+  assert.match(verifier, /After a fix, re-run the checks your verdict relied on and record the actual results/, '修复后重跑结论依赖的检查并记录实际结果')
+  assert.doesNotMatch(verifier, /Post results, not just status: "done" alone/, 'verifier 不应收到 worker 专属的沟通段落')
+})
