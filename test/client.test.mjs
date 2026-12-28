@@ -2917,9 +2917,9 @@ test('EvidenceCards render structured commands, result badges and honest empty s
 })
 
 test('SessionPage mounts evidence cards on overview and board, and the assistant entry opens its session', () => {
-  const opened = []
+  const opened = [], sideOpened = []
   const ui = createSessionHarness(async () => { throw new Error('unused') }, null, { setTimeout, clearTimeout },
-    (...args) => opened.push(args))
+    (...args) => opened.push(args), undefined, (...args) => sideOpened.push(args))
   const board = evidenceBoardFixture()
   const useProjection = key => key === 'agySwarm' ? board : undefined
   let tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection }, true)
@@ -2934,7 +2934,9 @@ test('SessionPage mounts evidence cards on overview and board, and the assistant
     && flattenText(node).includes('assistant.open'))[0]
   assert.ok(openButton, 'the open button exists')
   openButton.props.onClick()
-  assert.equal(opened[0][0].childSessionId, 'm10', 'it opens the narrator subagent session')
+  assert.deepEqual(sideOpened.map(args => [args[0], args[1], { ...args[2] }]), [['session-A', 'm10', { place: 'side' }]],
+    'it opens the narrator subagent session in the right sidebar')
+  assert.equal(opened.length, 0, 'the assistant entry does not replace the main session')
 
   // 切到讨论板：证据卡同样在，发帖框只在 active 轮出现
   ui.findAll(tree, node => node.props?.className === 'agy-session-toolbar')[0].props.children[0].props.onChange('messages')
@@ -2947,6 +2949,65 @@ test('SessionPage mounts evidence cards on overview and board, and the assistant
   assert.ok(plainElement, 'the slot is mounted for every board')
   assert.equal(ui.render(ui.components.AssistantCard, plainElement.props, true), null,
     'a board without a narrator renders no assistant card content')
+})
+
+test('narrator member and assistant entries open in the right sidebar, fall back to the main session, and workers stay in the main session', () => {
+  const board = evidenceBoardFixture()
+  // 成员页的卡片会读 member.brief；真实板给 narrator 补了空 brief，这里补齐夹具。
+  board.members = board.members.map(member => member.role === 'narrator' ? { ...member, brief: member.brief ?? '' } : member)
+  const useProjection = key => key === 'agySwarm' ? board : undefined
+  const openAssistant = ui => {
+    const tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection }, true)
+    const assistantCard = ui.findAll(tree, node => node.type === ui.components.AssistantCard)[0]
+    assert.ok(assistantCard, 'overview renders the assistant card when a narrator exists')
+    const assistantTree = ui.render(ui.components.AssistantCard, assistantCard.props, true)
+    const openButton = ui.findAll(assistantTree, node => typeof node.props?.onClick === 'function'
+      && flattenText(node).includes('assistant.open'))[0]
+    assert.ok(openButton, 'the open button exists')
+    openButton.props.onClick()
+  }
+  const directoryAvatarButton = (ui, name) => {
+    let tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection }, true)
+    const tabs = ui.findAll(tree, node => Array.isArray(node.props?.items) && node.props.items.some?.(item => item?.id === 'members'))[0]
+    assert.ok(tabs, 'the members tab exists')
+    tabs.props.onChange('members')
+    tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection })
+    const card = ui.findAll(tree, node => node.type === ui.components.MemberCard && node.props?.member?.name === name)[0]
+    assert.ok(card, `${name} has a directory card`)
+    const cardUi = createSessionHarness()
+    const rendered = cardUi.render(cardUi.components.MemberCard, { ...card.props, directory: true }, true)
+    const avatar = cardUi.findAll(rendered, node => node.type === cardUi.components.DiscussionAvatar)[0]
+    assert.ok(avatar, `${name} has an avatar entry`)
+    const expanded = avatar.type(avatar.props)
+    assert.equal(expanded?.type, 'button', `${name} renders a clickable avatar`)
+    return expanded
+  }
+
+  // 旧原型/测试桩没有 openSubagentTab：narrator 仍回退主区 openSession，保留原有门禁。
+  const fallbackOpened = []
+  const fallbackUi = createSessionHarness(async () => { throw new Error('unused') }, null, { setTimeout, clearTimeout },
+    (...args) => fallbackOpened.push(args))
+  openAssistant(fallbackUi)
+  assert.deepEqual(fallbackOpened.map(args => ({ ...args[0] })), [{ parentSessionId: 'session-A', childSessionId: 'm10', mode: 'continuable' }],
+    'without openSubagentTab the narrator falls back to the main session')
+
+  // 有 openSubagentTab：narrator 的成员卡头像与助手卡一样走右侧栏；worker 仍走主区。
+  const opened = [], sideOpened = []
+  const ui = createSessionHarness(async () => { throw new Error('unused') }, null, { setTimeout, clearTimeout },
+    (...args) => opened.push(args), undefined, (...args) => sideOpened.push(args))
+  const narratorButton = directoryAvatarButton(ui, 'assistant')
+  assert.equal(narratorButton.props['data-member-session'], 'assistant')
+  narratorButton.props.onClick()
+  assert.deepEqual(sideOpened.map(args => [args[0], args[1], { ...args[2] }]), [['session-A', 'm10', { place: 'side' }]],
+    'the narrator directory avatar opens the right sidebar')
+  assert.equal(opened.length, 0, 'the narrator avatar does not replace the main session')
+
+  const workerButton = directoryAvatarButton(ui, 'frontend')
+  assert.equal(workerButton.props['data-member-session'], 'frontend')
+  workerButton.props.onClick()
+  assert.deepEqual(opened.map(args => ({ ...args[0] })), [{ parentSessionId: 'session-A', childSessionId: 'm3', mode: 'continuable' }],
+    'a worker keeps the existing main-session path')
+  assert.equal(sideOpened.length, 1, 'a worker never opens the right sidebar')
 })
 
 test('boardStats and the settings narrator switch keep the narrator out of delivery accounting', async () => {
