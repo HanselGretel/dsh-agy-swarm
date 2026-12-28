@@ -24,7 +24,7 @@ vm.runInContext(`${source.slice(start + startMarker.length, end)}\nglobalThis.pu
   unwrapRemoteResult, descriptorsFor, argsCodec, isRoundWrite, createComposerDraftBook, briefVersion, createWorker, createRule, isPlainObject, stableJson,
   LIMITS, missingRouteField, normalizeConfig, cleanConfig, validateConfig, parseKeywords, utf8Length, moveItem,
   prepareOptions, buildRule, addTeamRule, findMatchingTeam, teamSelectionKey, commonWorkerRoute, updateRuleTaskTypes, withWorkerRole, uniqueAlias, withConfigurationMetadata,
-  commandBoardId, boardStats, filterPosts, buildGraph, recordedVerdict, nextRoundAction,
+  commandBoardId, boardStats, filterPosts, buildGraph, recordedVerdict, reviewOf, nextRoundAction,
   browserStorage, normalizeWhaleTab, whaleTabStorageKey, readWhaleTab, writeWhaleTab,
   WHALE_SIDE_TAB,
   scrollTimelineToLatest, timelineFollowsLatest, timelineOuterScroller, timelineScroller, timelineScrollTarget,
@@ -32,6 +32,7 @@ vm.runInContext(`${source.slice(start + startMarker.length, end)}\nglobalThis.pu
   memberLabel, memberIdentity, memberTitle, collectDisplayNames, fillDisplayNames, withWorkerRole, objectiveTailOf,
   worklineFor, worklineTitleLines, boardStats, timelineTreeFacts, runningDockState, readSessionProjection,
   pendingForMember, memberBlockInfo, currentRecovery, recoveryTicket, indexHistory, currentPass, deliveryFacts, deliveryChain, deliverySummary, handoffItems, evidenceOf,
+  evidenceClip, evidenceCheckCounts,
 }`, context, { filename: 'client-pure.js' })
 const pure = context.pureApi
 
@@ -170,6 +171,60 @@ test('model blacklist and round limits survive client cleaning and Host normaliz
     assert.ok(pure.validateConfig({ ...config, maxWorkersPerRound: value }).some(issue => issue.path === 'maxWorkersPerRound'))
   }
   assert.ok(pure.validateConfig({ ...config, blockedModels: Array.from({ length: 65 }, (_, i) => `p${i}/m`) }).some(issue => issue.path === 'blockedModels' && issue.code === 'tooMany'))
+})
+
+test('role model defaults normalize, clean, validate and stay optional for old configs', () => {
+  const empty = { provider: '', model: '', reasoningEffort: '' }
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+    assert.deepEqual({ ...pure.normalizeConfig(null)[field] }, empty)
+    assert.deepEqual({ ...pure.normalizeConfig(validConfig())[field] }, empty, `old config leaves ${field} empty`)
+    assert.deepEqual({ ...pure.cleanConfig(validConfig())[field] }, empty, `empty ${field} keeps a stable shape`)
+  }
+  // 空值路由不产生校验错误，也不会让从旧配置归一出来的草稿显得“脏”。
+  assert.equal(pure.validateConfig(validConfig()).length, 0)
+  assert.equal(pure.stableJson(pure.cleanConfig(pure.normalizeConfig(validConfig()))), pure.stableJson(pure.cleanConfig(validConfig())))
+  // 三个角色各自保留 provider/model/effort，clean 会去掉首尾空白；未设置 effort 的保持空串。
+  const input = {
+    ...validConfig(),
+    narratorRoute: { provider: ' gateway ', model: ' fast ', reasoningEffort: ' ' },
+    verifierRoute: { provider: 'gateway', model: 'org/fast', reasoningEffort: 'max' },
+    auditorRoute: { provider: 'x', model: 'y', reasoningEffort: 'low' },
+  }
+  const normalized = pure.normalizeConfig(input)
+  assert.equal(normalized.narratorRoute.provider, ' gateway ', 'normalizeConfig keeps raw text for the editable form')
+  assert.equal(normalized.narratorRoute.reasoningEffort, ' ')
+  const clean = pure.cleanConfig(input)
+  assert.deepEqual({ ...clean.narratorRoute }, { provider: 'gateway', model: 'fast', reasoningEffort: '' })
+  assert.deepEqual({ ...clean.verifierRoute }, { provider: 'gateway', model: 'org/fast', reasoningEffort: 'max' })
+  assert.deepEqual({ ...clean.auditorRoute }, { provider: 'x', model: 'y', reasoningEffort: 'low' })
+  assert.equal(pure.validateConfig(input).length, 0)
+  // 与协商好的服务端契约对齐：空白/空串归一为未设置并由 Host 省略，显式路由原样保留。
+  const hostClean = hostNormalizeConfig(JSON.parse(JSON.stringify(clean)))
+  assert.deepEqual(hostClean.narratorRoute, { provider: 'gateway', model: 'fast' })
+  assert.deepEqual(hostClean.verifierRoute, { provider: 'gateway', model: 'org/fast', reasoningEffort: 'max' })
+  assert.deepEqual(hostClean.auditorRoute, { provider: 'x', model: 'y', reasoningEffort: 'low' })
+  const hostEmpty = hostNormalizeConfig(JSON.parse(JSON.stringify(pure.cleanConfig(validConfig()))))
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) assert.equal(field in hostEmpty, false, `${field} stays unset for an old config`)
+  // 半截路由：缺少服务商/模型或只有推理强度都报错，路径落在三个新字段上。
+  const partials = [
+    ['narratorRoute', { provider: 'gateway', model: '', reasoningEffort: '' }, 'narratorRoute.model', 'required'],
+    ['verifierRoute', { provider: '', model: 'fast', reasoningEffort: '' }, 'verifierRoute.provider', 'required'],
+    ['auditorRoute', { provider: '', model: '', reasoningEffort: 'max' }, 'auditorRoute.reasoningEffort', 'effortRequiresRoute'],
+  ]
+  for (const [field, route, path, code] of partials) {
+    const issues = pure.validateConfig({ ...validConfig(), [field]: route })
+    assert.ok(issues.some(issue => issue.path === path && issue.code === code), `${path} ${code}`)
+  }
+  // 黑名单命中角色默认模型时报告 routeBlocked。
+  const blocked = { ...validConfig(), blockedModels: [' gateway / fast '], narratorRoute: { provider: 'gateway', model: 'fast', reasoningEffort: '' } }
+  assert.ok(pure.validateConfig(blocked).some(issue => issue.path === 'narratorRoute.model' && issue.code === 'routeBlocked' && issue.value === 'gateway/fast'))
+  // 文本长度上限与成员路由共用 LIMITS。
+  for (const key of ['provider', 'model', 'reasoningEffort']) {
+    const route = { provider: 'gateway', model: 'fast', reasoningEffort: 'max' }
+    route[key] = 'x'.repeat(pure.LIMITS[key] + 1)
+    const issues = pure.validateConfig({ ...validConfig(), verifierRoute: route })
+    assert.ok(issues.some(issue => issue.path === `verifierRoute.${key}` && issue.code === 'tooLong' && issue.value === pure.LIMITS[key]), key)
+  }
 })
 
 test('per-session tab memory validates values without any URL or deep-link layer', () => {
@@ -1258,9 +1313,8 @@ test('zh/en dictionaries have parity and cover literal and dynamic UI keys', () 
     phase: ['active', 'complete', 'stopped'],
     stats: ['members', 'workers', 'working', 'pending', 'passed', 'posts'],
     'composer.placeholder': ['public', 'direct'],
-    'evidence.result': ['pass', 'fail', 'not_run'],
-    'evidence.method': ['rerun', 'inspect'],
-    'evidence.outcome': ['confirmed', 'refuted', 'unverified'],
+    'evidence.summary.checks': ['pass', 'fail', 'not_run', 'other'],
+    'evidence.summary.review': ['pass', 'changes'],
     validation: ['required', 'quietMs', 'maxWorkersPerRound', 'blockedModel', 'duplicateRule', 'duplicateRuleId', 'alias', 'tooLong', 'tooMany',
       'tooManyWorkers', 'tooManyBytes', 'keywords', 'workers', 'duplicateWorker', 'duplicateWorkerGlobal', 'groupCollision', 'malformed'],
     'sidebar.open': ['overview', 'messages'],
@@ -1271,6 +1325,16 @@ test('zh/en dictionaries have parity and cover literal and dynamic UI keys', () 
     assert.equal(typeof zh[key], 'string', `missing zh translation: ${key}`)
     assert.ok(zh[key].length > 0, `empty zh translation: ${key}`)
   }
+  // 0.9.72 新增：角色默认模型的动态标签与验收摘要标题中英对齐。
+  for (const key of ['settings.roleRoutes', 'settings.roleRoutes.hint', 'settings.roleRoutes.inherit',
+    'settings.narratorRoute', 'settings.verifierRoute', 'settings.auditorRoute']) {
+    assert.equal(typeof zh[key], 'string', `missing zh translation: ${key}`)
+    assert.ok(zh[key].length > 0, `empty zh translation: ${key}`)
+    assert.equal(typeof en[key], 'string', `missing en translation: ${key}`)
+    assert.ok(en[key].length > 0, `empty en translation: ${key}`)
+  }
+  assert.equal(zh['evidence.title'], '验收摘要')
+  assert.equal(en['evidence.title'], 'Acceptance summary')
 })
 
 function createSessionHarness(remote = async () => { throw new Error('unused') }, eventTarget = null, timers = { setTimeout, clearTimeout }, openSession = () => {}, openTimeline = () => {}, openSubagentTab) {
@@ -2097,6 +2161,82 @@ test('settings access controls save exact entries and keep Host validation error
   ui.unmount()
 })
 
+test('settings edit role model defaults with blank inheritance, dirty saving, reset and mapped errors', async () => {
+  let payload = null, saves = 0
+  const stored = { autoAssign: true, narrator: false, quietMs: 30000, rules: [], blockedModels: [], maxWorkersPerRound: 8 }
+  const remote = async (key, args) => {
+    if (key === 'config') return { config: structuredClone(stored) }
+    if (key === 'options') return configurationOptions()
+    if (key === 'saveConfig') { saves += 1; payload = structuredClone(args.config); return { config: structuredClone(args.config) } }
+    throw new Error('unexpected endpoint ' + key)
+  }
+  const ui = createSettingsHarness(remote)
+  ui.render(); await ui.flush()
+  const routeFields = field => ui.findAll(ui.tree, node => node.type?.name === 'RouteFields' && node.props?.pathPrefix === `${field}.`)[0]
+  const empty = { provider: '', model: '', reasoningEffort: '' }
+  // 旧配置缺三个字段：加载为空；即使解读助理关闭，三项仍可预配置。
+  const narratorSwitch = ui.findAll(ui.tree, node => node.props?.label === 'settings.narrator')[0]
+  assert.equal(narratorSwitch.props.checked, false, 'the loaded config has the narrator switched off')
+  assert.equal(ui.findAll(ui.tree, node => node.props?.['aria-label'] === 'settings.roleRoutes').length, 1, 'role model defaults section is rendered')
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+    const node = routeFields(field)
+    assert.ok(node, `settings render RouteFields for ${field} even when the narrator is off`)
+    assert.deepEqual({ ...node.props.value }, empty, `old config loads ${field} as blank`)
+    assert.equal(node.props.inheritLabel, 'settings.roleRoutes.inherit', 'the blank option explains the default inheritance')
+  }
+  // 空值选择不制造脏状态。
+  routeFields('narratorRoute').props.onChange({ provider: '', model: '', reasoningEffort: '' })
+  ui.render()
+  assert.equal(ui.button('action.save'), undefined, 'blank/empty routes do not dirty an old config')
+  // 选模型与服务商：解读助理只选模型不设 effort，验收者再设 effort。
+  routeFields('narratorRoute').props.onChange({ provider: 'test', model: 'fast', reasoningEffort: '' })
+  ui.render()
+  routeFields('verifierRoute').props.onChange({ provider: 'test', model: 'fast', reasoningEffort: 'max' })
+  ui.render()
+  assert.ok(ui.button('action.save'), 'choosing a role route makes the form dirty')
+  assert.ok(ui.button('action.reset'), 'reset is offered while dirty')
+  // 重置恢复基线（旧配置三项为空）。
+  ui.button('action.reset').props.onClick()
+  ui.render()
+  for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
+    assert.deepEqual({ ...routeFields(field).props.value }, empty, `reset restores ${field} to the baseline`)
+  }
+  assert.equal(ui.button('action.save'), undefined, 'reset returns to a clean baseline')
+  // 再选一次并保存：payload 中三个字段都存在且结构稳定。
+  routeFields('narratorRoute').props.onChange({ provider: 'test', model: 'fast', reasoningEffort: '' })
+  ui.render()
+  routeFields('verifierRoute').props.onChange({ provider: 'test', model: 'fast', reasoningEffort: 'max' })
+  ui.render()
+  await ui.button('action.save').props.onClick(); await ui.flush()
+  assert.equal(saves, 1)
+  assert.deepEqual({ ...payload.narratorRoute }, { provider: 'test', model: 'fast', reasoningEffort: '' }, 'one role sets provider/model without effort')
+  assert.deepEqual({ ...payload.verifierRoute }, { provider: 'test', model: 'fast', reasoningEffort: 'max' }, 'another role sets effort')
+  assert.deepEqual({ ...payload.auditorRoute }, empty, 'the unset role is saved as the stable empty structure')
+  assert.equal(ui.button('action.save'), undefined, 'saving clears the dirty state')
+  // 保存后再改再重置：回到已保存的基线，而不是清空。
+  routeFields('auditorRoute').props.onChange({ provider: 'test', model: 'fast', reasoningEffort: 'max' })
+  ui.render()
+  assert.ok(ui.button('action.save'))
+  ui.button('action.reset').props.onClick()
+  ui.render()
+  assert.deepEqual({ ...routeFields('auditorRoute').props.value }, empty, 'reset after save returns to the saved baseline')
+  assert.equal(routeFields('narratorRoute').props.value.provider, 'test', 'the saved narrator route survives reset')
+  // 半截路由保存失败：错误经 issueTarget 映射显示在错误摘要中，不发保存请求，字段错误也可定位。
+  routeFields('narratorRoute').props.onChange({ provider: 'test', model: '', reasoningEffort: '' })
+  ui.render()
+  await ui.button('action.save').props.onClick(); await ui.flush()
+  assert.equal(saves, 1, 'an invalid partial route is blocked before saving')
+  const summary = ui.findAll(ui.tree, node => node.props?.className === 'agy-error-summary')[0]
+  const errorText = ui.text(summary)
+  assert.ok(errorText.includes('settings.narratorRoute'), 'the error summary labels the narrator route')
+  assert.ok(errorText.includes('worker.model'), 'the error summary names the missing model field')
+  assert.ok(errorText.includes('validation.required'))
+  // 渲染字段的 errorFor 能拼出同样的路径（RouteSelect 用这些错误信息展示字段级错误）。
+  const fieldError = routeFields('narratorRoute').props.errorFor('narratorRoute.model')
+  assert.equal(fieldError, 'validation.required')
+  ui.unmount()
+})
+
 test('language switching localizes options without reloading or overwriting a dirty draft', async () => {
   const calls = []
   const remote = async key => {
@@ -2878,42 +3018,157 @@ test('evidenceOf is deterministic: structured facts come back verbatim, old boar
   assert.equal(legacyEvidence.residualRisk, '')
 })
 
-test('EvidenceCards render structured commands, result badges and honest empty slots', () => {
+const evidenceCardOf = (ui, tree, member) => ui.findAll(tree, node => node.props?.className === 'agy-evidence-card' && node.props?.['data-member'] === member)[0]
+const evidenceLinksOf = (ui, card, kind) => ui.findAll(card, node => node.type === 'button'
+  && String(node.props?.className ?? '').includes('agy-evidence-post-link') && node.props?.['data-post-kind'] === kind)
+
+test('EvidenceCards show a four-line plain-language summary and clickable report/review posts', () => {
   const ui = createSessionHarness()
   const board = evidenceBoardFixture()
   const opened = []
   const tree = ui.render(ui.components.EvidenceCards, { board, onOpenPost: no => opened.push(no) }, true)
   const cards = ui.findAll(tree, node => node.props?.className === 'agy-evidence-card')
   assert.equal(cards.length, 2, 'one card per live worker/auditor; the narrator and verifier get none')
-  const text = flattenText(tree)
-  // 命令、结果徽标、输出/证据位置都来自板上记录
-  assert.ok(text.includes('node N:/pi-tmp/measure.mjs'))
-  assert.ok(text.includes('gap: 17'))
-  assert.ok(text.includes('#9'))
-  assert.ok(text.includes('e2e needs a browser'))
-  assert.ok(text.includes('The mobile layout was not re-rendered.'))
-  // 结果徽标是 Badge 组件（函数组件在桩 React 下不执行），用文本断言等价覆盖。
-  assert.ok(text.includes('evidence.result.pass'))
-  assert.ok(text.includes('evidence.result.fail'))
-  assert.ok(text.includes('evidence.result.not_run'))
-  assert.ok(text.includes('evidence.outcome.confirmed'))
-  assert.ok(text.includes('evidence.method.rerun'))
-  // 空项如实显示「未记录」：审计员的报告没有结构化自测
-  assert.ok(text.includes('evidence.checks.none'))
-  assert.ok(text.includes('evidence.verification.auditor'))
-  // 帖号链接可点
-  const links = ui.findAll(tree, node => node.type === 'button' && node.props?.className === 'agy-link')
-  links.find(node => flattenText(node) === '#3').props.onClick()
-  assert.deepEqual(opened, [3])
+  assert.deepEqual(cards.map(node => [node.props['data-member'], node.props['data-role']]), [['frontend', 'worker'], ['release-check', 'auditor']])
+  const pageText = flattenText(tree)
+  const workerText = flattenText(cards[0])
+  const auditorText = flattenText(cards[1])
+  assert.ok(pageText.includes('evidence.title') && pageText.includes('evidence.hint'), 'the section is titled as an acceptance summary')
+  // 四行人话摘要：做了什么、自测计数、验收结论（通过 + 已核实数）、未覆盖风险。
+  assert.ok(workerText.includes('evidence.summary.changes'))
+  assert.ok(workerText.includes('src/ui.js, test/ui.test.js'), 'the change summary is shown')
+  assert.match(workerText, /evidence\.summary\.checks\.recorded 3 evidence\.summary\.checks\.items1 evidence\.summary\.checks\.passevidence\.summary\.checks\.sep1 evidence\.summary\.checks\.failevidence\.summary\.checks\.sep1 evidence\.summary\.checks\.not_run/,
+    'self-test counts come from the recorded checks, including failures and not-run items')
+  assert.ok(workerText.includes('evidence.summary.review'))
+  assert.ok(workerText.includes('evidence.summary.review.pass'), 'the verdict comes from the review')
+  assert.ok(workerText.includes('1 evidence.summary.review.verified'), 'confirmed verification entries are counted')
+  assert.ok(workerText.includes('evidence.summary.risk'))
+  assert.ok(workerText.includes('e2e needs a browser') && workerText.includes('The mobile layout was not re-rendered.'),
+    'notRun and residualRisk are merged into the risk line')
+  // 摘要卡不再铺开长命令、输出、验收项期望、verification 明细或技术徽章。
+  for (const detail of ['node N:/pi-tmp/measure.mjs', 'node seam.mjs', 'npm run e2e', 'gap: 17', 'gap: 17 -> gap: 17',
+    'Read the diff.', 'Diff contains no test deletions.', 'No assertion was weakened', 'Checks:', 'Verification:',
+    'evidence.result.pass', 'evidence.outcome.confirmed', 'evidence.method.rerun', 'evidence.verification']) {
+    assert.equal(workerText.includes(detail), false, `the summary card must not render technical detail: ${detail}`)
+    assert.equal(pageText.includes(detail), false, `the summary section must not render technical detail: ${detail}`)
+  }
+  // 审计员卡片：已提交审计报告；不再出现内部说明或独立核验清单。
+  assert.ok(auditorText.includes('evidence.summary.review.auditorReport'))
+  assert.ok(auditorText.includes('evidence.summary.changes') && auditorText.includes('evidence.summary.none'))
+  assert.ok(auditorText.includes('evidence.summary.checks.none'))
+  assert.ok(auditorText.includes('evidence.summary.risk') && auditorText.includes('evidence.summary.none'))
+  assert.equal(auditorText.includes('evidence.summary.review.pass'), false)
+  assert.equal(pageText.includes('审计员不另配独立复核'), false, 'internal wording is gone')
+  assert.equal(pageText.includes('evidence.verification.auditor'), false)
+  // 帖号入口：报告 #3、验收 #4、审计报告 #6；点击交给既有 onOpenPost。
+  const reportLink = evidenceLinksOf(ui, cards[0], 'report')[0]
+  const reviewLink = evidenceLinksOf(ui, cards[0], 'review')[0]
+  const auditReportLink = evidenceLinksOf(ui, cards[1], 'report')[0]
+  assert.ok(reportLink && reviewLink && auditReportLink)
+  assert.equal(flattenText(reportLink), 'evidence.summary.reportLink #3')
+  assert.equal(flattenText(reviewLink), 'evidence.summary.reviewLink #4')
+  assert.equal(flattenText(auditReportLink), 'evidence.summary.reportLink #6')
+  assert.equal(evidenceLinksOf(ui, cards[1], 'review').length, 0, 'the auditor card has no review link')
+  reportLink.props.onClick(); reviewLink.props.onClick(); auditReportLink.props.onClick()
+  assert.deepEqual(opened, [3, 4, 6])
+})
 
-  // 旧板：所有空项都是「未记录」，没有任何命令被推断出来
+test('EvidenceCards stay honest for old boards, sparse passes and unsubmitted reports', () => {
+  const ui = createSessionHarness()
+  // 旧板（没有 fact 字段）：缺什么就显示“未记录”，不从成员 verdict 反推自测或核验。
   const legacyTree = ui.render(ui.components.EvidenceCards, { board: boardFixture(), onOpenPost: () => {} }, true)
   const legacyText = flattenText(legacyTree)
-  assert.ok(legacyText.includes('evidence.checks.none'))
-  assert.ok(legacyText.includes('evidence.verification.none'))
-  assert.ok(legacyText.includes('evidence.residualRisk.none'))
-  assert.ok(legacyText.includes('evidence.acceptance.none'))
-  assert.doesNotMatch(legacyText, /npm|node /, '旧板绝不能出现任何被反推出来的命令')
+  const legacyCard = evidenceCardOf(ui, legacyTree, 'frontend')
+  assert.ok(legacyCard)
+  assert.ok(legacyText.includes('evidence.summary.changes') && legacyText.includes('evidence.summary.none'))
+  assert.ok(legacyText.includes('evidence.summary.checks.none'), 'old boards show no self-tests recorded')
+  assert.ok(legacyText.includes('evidence.summary.review.waiting') || legacyText.includes('evidence.summary.review.noReport'),
+    'old boards show waiting/not-submitted instead of a verdict')
+  assert.equal(legacyText.includes('evidence.summary.review.pass'), false)
+  assert.equal(legacyText.includes('evidence.summary.review.verified'), false)
+  assert.equal(legacyText.includes('evidence.summary.checks.pass'), false)
+  assert.doesNotMatch(legacyText, /npm|node |src\/ui\.js/, 'old boards never invent commands or change summaries')
+  assert.equal(evidenceLinksOf(ui, legacyCard, 'review').length, 0, 'no review post means no clickable review link')
+  assert.ok(flattenText(legacyCard).includes('evidence.summary.reviewMissing'), 'the missing review slot stays visible')
+  // 通过但无自测/核验记录：只能说通过，并明确“未记录自测/未记录核验项”，不能自称已核实。
+  const sparse = evidenceBoardFixture()
+  sparse.members = sparse.members.map(member => member.name === 'frontend' ? { ...member, verdict: 'pass' } : member)
+  sparse.posts = sparse.posts.map(post => {
+    if (post.no === 3) return { ...post, fact: { type: 'report', memberId: 'm3', briefNo: 2, reviewer: 'verifier-frontend' } }
+    if (post.no === 4) return { ...post, fact: { type: 'review', memberId: 'm3', workerName: 'frontend', reviewerId: 'm4',
+      briefNo: 2, reportNo: 3, verdict: 'pass', evidence: 'Looks fine.' } }
+    return post
+  })
+  const sparseTree = ui.render(ui.components.EvidenceCards, { board: sparse, onOpenPost: () => {} }, true)
+  const sparseText = flattenText(evidenceCardOf(ui, sparseTree, 'frontend'))
+  assert.ok(sparseText.includes('evidence.summary.review.pass'))
+  assert.ok(sparseText.includes('evidence.summary.review.noVerification'), 'a pass without verification items says they were not recorded')
+  assert.ok(sparseText.includes('evidence.summary.checks.none'), 'a pass without checks says self-tests were not recorded')
+  assert.ok(sparseText.includes('evidence.summary.none'), 'missing changes/risk read as not recorded')
+  assert.equal(sparseText.includes('evidence.summary.review.verified'), false, 'a pass must never claim verified items')
+  assert.equal(sparseText.includes('evidence.summary.checks.pass'), false)
+  // 成员字段写着 pass，但板上没有报告/验收帖：不能显示“通过”，也不能生成死链接。
+  const unbacked = evidenceBoardFixture()
+  unbacked.members = unbacked.members.map(member => member.name === 'frontend' ? { ...member, verdict: 'pass', report: 0 } : member)
+  unbacked.posts = unbacked.posts.filter(post => post.no !== 3 && post.no !== 4)
+  const unbackedTree = ui.render(ui.components.EvidenceCards, { board: unbacked, onOpenPost: () => {} }, true)
+  const unbackedCard = evidenceCardOf(ui, unbackedTree, 'frontend')
+  const unbackedText = flattenText(unbackedCard)
+  assert.ok(unbackedText.includes('evidence.summary.review.noReport'))
+  assert.equal(unbackedText.includes('evidence.summary.review.pass'), false)
+  assert.equal(unbackedText.includes('evidence.summary.review.verified'), false)
+  assert.equal(evidenceLinksOf(ui, unbackedCard, 'report').length + evidenceLinksOf(ui, unbackedCard, 'review').length, 0,
+    'no report/review post means no clickable links')
+  assert.ok(unbackedText.includes('evidence.summary.reportMissing') && unbackedText.includes('evidence.summary.reviewMissing'))
+  // 审计员还没交报告：显示“等待审计报告”，不生成可点报告链接。
+  const awaitingAudit = evidenceBoardFixture()
+  awaitingAudit.posts = awaitingAudit.posts.filter(post => post.no !== 6)
+  awaitingAudit.members = awaitingAudit.members.map(member => member.role === 'auditor' ? { ...member, report: 0, verdict: 'pending' } : member)
+  const auditTree = ui.render(ui.components.EvidenceCards, { board: awaitingAudit, onOpenPost: () => {} }, true)
+  const auditCard = ui.findAll(auditTree, node => node.props?.className === 'agy-evidence-card' && node.props?.['data-role'] === 'auditor')[0]
+  const auditText = flattenText(auditCard)
+  assert.ok(auditText.includes('evidence.summary.review.auditorWaiting'))
+  assert.equal(auditText.includes('evidence.summary.review.auditorReport'), false)
+  assert.equal(ui.findAll(auditCard, node => node.type === 'button' && String(node.props?.className ?? '').includes('agy-evidence-post-link')).length, 0)
+  assert.ok(auditText.includes('evidence.summary.reportMissing'))
+})
+
+test('EvidenceCards clip long changes, notRun and residualRisk into short readable summaries', () => {
+  const ui = createSessionHarness()
+  const board = evidenceBoardFixture()
+  const longChanges = '改动说明'.repeat(20)
+  const longRisk = '风险提示'.repeat(20)
+  const longNotRun = '尚未测试'.repeat(15)
+  board.posts = board.posts.map(post => {
+    if (post.no === 3) return { ...post, fact: { ...post.fact, changes: `  第一段\n\n  第二段  ${longChanges}`, notRun: longNotRun } }
+    if (post.no === 4) return { ...post, fact: { ...post.fact, residualRisk: longRisk } }
+    return post
+  })
+  const tree = ui.render(ui.components.EvidenceCards, { board, onOpenPost: () => {} }, true)
+  const text = flattenText(evidenceCardOf(ui, tree, 'frontend'))
+  const changesClipped = pure.evidenceClip(`第一段\n\n  第二段 ${longChanges}`, 72)
+  assert.equal(Array.from(changesClipped).length, 73)
+  assert.ok(changesClipped.endsWith('…'))
+  assert.ok(changesClipped.startsWith('第一段 第二段 '), 'whitespace is normalized before clipping')
+  assert.ok(text.includes(changesClipped), 'changes are clipped to 72 characters with an ellipsis')
+  assert.equal(text.includes(longChanges), false, 'the full long changes text is not rendered')
+  const riskClipped = pure.evidenceClip(longRisk, 48)
+  assert.equal(Array.from(riskClipped).length, 49)
+  assert.ok(riskClipped.endsWith('…'))
+  assert.ok(text.includes(riskClipped), 'residualRisk is clipped to 48 characters with an ellipsis')
+  assert.equal(text.includes(longRisk), false)
+  assert.ok(text.includes(pure.evidenceClip(longNotRun, 48)), 'notRun is clipped to 48 characters with an ellipsis')
+  assert.equal(text.includes(longNotRun), false)
+  assert.equal(text.includes('Checks:'), false)
+  assert.equal(text.includes('Not run:'), false)
+  // 展示层纯函数的边界：空值/纯空白、换行归一、按 Unicode 字符而非 UTF-16 码元截断。
+  assert.equal(pure.evidenceClip('   \n\t ', 10), '')
+  assert.equal(pure.evidenceClip(' a\n b ', 10), 'a b')
+  assert.equal(pure.evidenceClip('🙂'.repeat(3), 2), '🙂🙂…')
+  assert.deepEqual({ ...pure.evidenceCheckCounts([{ command: 'a', result: 'pass' }, { command: 'b', result: 'pass' },
+    { command: 'c', result: 'fail' }, { command: 'd', result: 'not_run' }, { command: 'e', result: 'weird' }]) },
+  { total: 5, pass: 2, fail: 1, not_run: 1, other: 1 })
+  assert.deepEqual({ ...pure.evidenceCheckCounts([]) }, { total: 0, pass: 0, fail: 0, not_run: 0, other: 0 })
 })
 
 test('SessionPage mounts evidence cards on overview and board, and the assistant entry opens its session', () => {
