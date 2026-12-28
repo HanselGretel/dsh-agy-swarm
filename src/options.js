@@ -55,5 +55,8 @@ export const TEAM_TEMPLATES = Object.freeze([
 
 export function configurationOptions(config = {}) {
   return structuredClone({ version: 1, taskTypes: TASK_TYPES, roles: ROLES, teamTemplates: TEAM_TEMPLATES,
+    // 设置页展示的是「生效值」：normalizeConfig 缺省时关闭，但真实运行由 schema 默认开启，
+    // 这里与 Config 的默认保持一致，避免开关一打开就显示成关闭。
+    narrator: config.narrator ?? true,
     blockedModels: config.blockedModels ?? [], maxWorkersPerRound: config.maxWorkersPerRound ?? DEFAULT_MAX_WORKERS_PER_ROUND })
 }

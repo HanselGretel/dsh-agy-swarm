@@ -14,6 +14,20 @@ function pendingForMember(board, member) {
     if (posts[middle].no <= cursor) first = middle + 1
     else end = middle
   }
+  // 解读助理按「触发帖」批量消费：cursor 之后直到最后一个触发帖的全部帖子（含中间普通帖），
+  // 一轮 turn 讲完一整段；没有触发帖时即使有普通 post/monitor 也不唤醒（不为闲聊付一次推理）。
+  // 触发帖：brief / report / review、退休通知，或显式 @assistant 的帖子。
+  if (member.role === 'narrator') {
+    const isTrigger = post => ['brief', 'report', 'review'].includes(post.kind)
+      || (post.kind === 'notice' && (post.fact?.type === 'retire' || /^Retired @/.test(post.text)))
+      || (Array.isArray(post.to) && post.to.includes(member.name))
+    let last = -1
+    for (let index = first; index < posts.length; index++) {
+      if (isTrigger(posts[index])) last = index
+    }
+    if (last < 0) return []
+    return posts.slice(first, last + 1)
+  }
   const pending = []
   for (let index = first; index < posts.length; index++) {
     const post = posts[index]
@@ -25,7 +39,7 @@ function pendingForMember(board, member) {
 }
 
 function canResume(board, member, pending) {
-  if (board.phase !== 'active' || !['worker', 'verifier', 'auditor'].includes(member.role)) return false
+  if (board.phase !== 'active' || !['worker', 'verifier', 'auditor', 'narrator'].includes(member.role)) return false
   if (member.state === 'paused') return true
   return member.state === 'waiting' && pending.length > 0
 }

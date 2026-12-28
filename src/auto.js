@@ -29,7 +29,8 @@ export function boardIsLive(board, now = Date.now(), quietMs = 0, pending = fals
   // 还有投递/激活在途（例如正在等并发名额）→ 这一轮没停摆。
   if (pending) return true
   const members = Array.isArray(board.members) ? board.members : []
-  if (members.some(member => member.role !== 'coordinator' && member.state === 'working')) return true
+  // 解读助理在转述不算「这轮还有动态」：只读角色不能让停摆的轮次挡住新一轮。
+  if (members.some(member => member.role !== 'coordinator' && member.role !== 'narrator' && member.state === 'working')) return true
   const posts = Array.isArray(board.posts) ? board.posts : []
   const at = Date.parse(posts.at(-1)?.at ?? '')
   const window = Math.max(LIVE_WINDOW_MS, Number(quietMs) || 0)

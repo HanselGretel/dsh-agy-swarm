@@ -38,9 +38,13 @@ function productionSnapshot() {
   apply({ update: [{ id: worker().id, cursor: worker().briefNo }] })
   apply(report(board, worker(), '变更文件：\n- tools/acceptance.mjs：初版\n命令与结果：\n- node tools/acceptance.mjs --demo：失败，未保留返工\n风险：\n- 需要补充返工覆盖', worker().briefNo))
   apply(review(board, verifier(), { worker: 'developer', report: worker().report, verdict: 'changes',
-    evidence: '独立复跑确认返工历史缺失。', residualRisk: 'Remaining call sites not re-run.' }))
+    evidence: '独立复跑确认返工历史缺失。', residualRisk: 'Remaining call sites not re-run.',
+    verification: [{ claim: '返工历史被保留。', method: 'rerun', command: 'node tools/acceptance.mjs --demo', observed: 'demo 输出缺失返工时间线。', outcome: 'refuted' }] }))
   apply(report(board, worker(), '变更文件：\n- tools/acceptance.mjs：保留完整评审时间线\n命令与结果：\n- node --check tools/acceptance.mjs：通过\n- node tools/acceptance.mjs --demo：通过\n风险：\n- 无', worker().briefNo))
-  apply(review(board, verifier(), { worker: 'developer', report: worker().report, verdict: 'pass', evidence: '独立重跑语法与 demo 检查，结果一致。', residualRisk: 'Snapshot reuse beyond this check.' }))
+  apply(review(board, verifier(), { worker: 'developer', report: worker().report, verdict: 'pass', evidence: '独立重跑语法与 demo 检查，结果一致。',
+    residualRisk: 'Snapshot reuse beyond this check.',
+    verification: [{ claim: '语法与 demo 检查通过。', method: 'rerun', command: 'node --check tools/acceptance.mjs', observed: 'exit 0。', outcome: 'confirmed' },
+      { claim: '返工时间线已保留。', method: 'inspect', observed: '报告正文包含返工时间线。', outcome: 'confirmed' }] }))
   apply(finish(board, '生产投影构造的轮次已完成，报告和评审均可重放。'))
   return { board: projection.wire.viewSchema.parse(board) }
 }

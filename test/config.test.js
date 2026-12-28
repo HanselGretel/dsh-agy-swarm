@@ -6,7 +6,9 @@ const worker = (name = 'alice', extra = {}) => ({ name, brief: `Task for ${name}
 const rule = (id = 'api', extra = {}) => ({ id, name: id, enabled: true, match: 'any', keywords: ['api'], workers: [worker()], ...extra })
 
 test('defaults, stable generated ids, trimming, keyword dedupe and optional fields normalize', () => {
-  assert.deepEqual(normalizeConfig(), { quietMs: 30_000, autoAssign: true, blockedModels: [], maxWorkersPerRound: 8, rules: [] })
+  // normalizeConfig 缺省时 narrator 关闭（保护直接构造 runtime 的旧测试）；
+  // 真实运行由 index.js Config schema 默认 true 开启。
+  assert.deepEqual(normalizeConfig(), { quietMs: 30_000, autoAssign: true, narrator: false, blockedModels: [], maxWorkersPerRound: 8, rules: [] })
   const source = rule('  rule-1  ', { name: '  API work  ', keywords: [' API ', 'api', ' Docs '],
     workers: [worker('alice', { reasoningEffort: ' high ', group: ' devs ', cwd: ' D:\\work ', unknown: true })], unknown: true })
   const first = normalizeConfig({ quietMs: 0, autoAssign: true, rules: [source] })
@@ -20,7 +22,10 @@ test('defaults, stable generated ids, trimming, keyword dedupe and optional fiel
   assert.match(generated.rules[0].id, /^[0-9a-f-]{36}$/)
   assert.equal(normalizeConfig(generated).rules[0].id, generated.rules[0].id)
   assert.deepEqual(normalizeConfig({ quietMs: 1, autoAssign: false, rules: [], extra: 'discard' }),
-    { quietMs: 1, autoAssign: false, blockedModels: [], maxWorkersPerRound: 8, rules: [] })
+    { quietMs: 1, autoAssign: false, narrator: false, blockedModels: [], maxWorkersPerRound: 8, rules: [] })
+  assert.equal(normalizeConfig({ narrator: true }).narrator, true)
+  assert.equal(normalizeConfig({ narrator: false }).narrator, false)
+  assert.throws(() => normalizeConfig({ narrator: 'yes' }), /narrator must be a boolean/)
 })
 
 test('blockedModels trims both route segments, preserves model slashes and stays case-sensitive', () => {

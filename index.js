@@ -36,6 +36,9 @@ const ruleConfig = z.object({
 export const Config = z.transform(z.object({
   quietMs: z.natural().max(LIMITS.quietMs).default(DEFAULT_QUIET_MS),
   autoAssign: z.boolean().default(true),
+  // 一等只读「解读助理」角色：默认开启。normalizeConfig 对缺省保持关闭（保护直接构造
+  // runtime 的旧测试），这里在 schema 层把默认补成 true，保证真实运行的每一轮都有它。
+  narrator: z.boolean().default(true),
   blockedModels: z.array(z.string()).max(LIMITS.blockedModels).default([]),
   maxWorkersPerRound: z.natural().min(1).max(LIMITS.maxWorkersPerRound).default(DEFAULT_MAX_WORKERS_PER_ROUND),
   rules: z.array(ruleConfig).max(LIMITS.rules).default([]),

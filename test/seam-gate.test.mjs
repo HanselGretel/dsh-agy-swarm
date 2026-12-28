@@ -200,7 +200,8 @@ function roundBoard(workerFields = {}) {
     append({ update: [{ id: member().id, cursor: member().briefNo }] })
     append(report(state.board, member(), 'delivered', member().briefNo))
     append(review(state.board, byName(state.board, 'verifier'), { worker: name, report: member().report,
-      verdict: 'pass', evidence: 'Independently ran it.', residualRisk: 'Only this path was checked.' }))
+      verdict: 'pass', evidence: 'Independently ran it.', residualRisk: 'Only this path was checked.',
+      verification: [{ claim: 'The delivered change matches the brief.', method: 'inspect', observed: 'Read the diff and the brief; they match.', outcome: 'confirmed' }] }))
   }
   return state.board
 }

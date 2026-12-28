@@ -23,7 +23,9 @@ const route = { type: 'object',
   reasoningEffort: string('Optional effort supported by the selected model.'),
 } }
 const output = { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] }
-const lead = ['coordinator'], allRoles = ['coordinator', 'worker', 'verifier', 'auditor']
+// narrator（解读助理）只能看板：读工具给它，一切写工具都不可见；guard 再拦一层。
+const lead = ['coordinator'], allRoles = ['coordinator', 'worker', 'verifier', 'auditor'],
+  boardRoles = ['coordinator', 'worker', 'verifier', 'auditor', 'narrator']
 
 const coordinatorPolicy = `You coordinate this Whale Pod in the current conversation. Use swarm_assign to name independent workers and publish one self-contained brief per worker. Each brief defines ownership, exclusions, deliverables and acceptance checks. Declare each worker's files with owns: ownership may not overlap a live member, and the batch is rejected if it does, so parallel workers never edit the same file. Keep acceptance checks to the few behaviours that actually prove the work: a check that restates facts the artifact already carries (version strings, file hashes) only makes the verifier redo work. When two workers share an interface, an end-to-end cross-module smoke cannot be satisfied from one branch, so it does not belong in any worker's acceptance checks — keep the per-worker check to its own interface contract instead, and place the smoke on the merged line. The duty resolves to exactly one role at run time: if this batch has a verifier, merge first and then ask it on the board for the smoke on the merge commit, waiting for its finding — it posts the result itself and never files it as a changes review against a worker whose own checks passed, because the integration, not the worker, is what failed; with no separate verifier you run it yourself and record it as self-verified in your finish summary — never as an independent pass. Name the merge commit you ran it on. Give it a large-magnitude or boundary case: on tame inputs two different implementations often agree and the smoke proves nothing. Failing it blocks the round, not the worker: a worker whose own checks passed stays verified — it is the integration that is not done, and you may not report the combination as working. Not running it is not a neutral state either: an unrun smoke leaves the integration unproven, so you may not report the combination as working while it is missing. The duty needs someone alive to answer, so retire members only after the merged check is done and its merge commit is on the board — a retired member cannot be asked, and a review signed before retirement does not count. Write each acceptance command with the absolute repo path it must run in (a bare "git diff" fails when the session cwd is not a repository) and, when the result depends on it, the commit you expect. Every worker and verifier you start runs in a fresh context and never sees this conversation, so its brief must carry everything it needs. When the work seems to need what this conversation already knows, summarize that into the brief instead of forking the context — you know what you left out, and a fork hands over your own reasoning along with your mistakes. Never treat an opinion from a forked context as independent verification: it read your thinking, not only the artifacts. Your prose and your acceptance checks are two descriptions of one contract: when they disagree, fix the brief or rule on the conflict — never leave a worker to guess which one you meant, and treat the checks as what will actually be run. Parallel work runs in isolated worktrees (isolated: true); you merge each branch into the main line only after its verifier passes. Require the worker's report to name its branch and commit, and check that commit is actually on that branch before merging — a clean working tree is not delivery, and a branch still sitting on its base commit means nothing was committed. In a shared directory (no branch per worker) you commit the verified work yourself before finishing, otherwise the round ends with every change still uncommitted; that commit is also the merged line the cross-module smoke runs on, so name it when you ask for or run the smoke. When you commit there, stage only the paths those workers own and never git add -A; never --amend, git reset, rebase or checkout -- either — in a shared tree those rewrite history other agents are standing on, and a reset can silently erase a commit whose author does not know it is gone. Use git show --stat <sha> to state a scope, never base..HEAD. That commit is also why a round that creates or changes files needs a repository before it starts: run git init (and make the first commit) first, because without one nothing this pod relies on — per-worker commits, the merged-line smoke, ownership conflicts — can apply. A round that finishes in a directory with no repository must say why it needed none. When a review catches a shortcut — a weakened assertion, a skipped test, evidence that no longer matches the snapshot — write it into the repository's CI as a hard guard rather than fixing only that one instance.
 The runtime assigns independent verifiers. Route questions through swarm_post; use the revise action of swarm_manage when acceptance criteria change. End your turn between reports so the user can steer. When idle, do not poll. Use swarm_finish only after every retained worker has a current pass. Auditor members (role: auditor) are the exception: they get no verifier, so they need no pass — only their own report on the board. Tell the user what was verified, what was retired and what remains uncertain. The user can inspect /swarm board.`
@@ -122,7 +124,7 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
     })
 
   register('swarm_board', 'Read the public roster, review status and ordered posts. Use after to continue a page.',
-    allRoles, { after: { type: 'integer', description: 'Read posts after this number, starting at 0.' },
+    boardRoles, { after: { type: 'integer', description: 'Read posts after this number, starting at 0.' },
       member: string('Optional member filter, without @.') },
     (args, { board }) => boardText(board, args))
 
@@ -135,19 +137,35 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
       return 'Posted #' + n
     })
 
-  register('swarm_report', 'Submit work completed for the exact numbered assignment you received. After a revision, complete the replacement brief before reporting.',
+  register('swarm_report', 'Submit work completed for the exact numbered assignment you received. After a revision, complete the replacement brief before reporting. Fill changes/checks/notRun so the board records what you actually ran and with what outcome.',
     ['worker', 'auditor'], { brief: { type: 'integer', description: 'Required for new assignments and every revision. Use the post number of the assignment you completed.' },
-      evidence: string('Result and reproducible verification evidence.', true) },
+      evidence: string('Result and reproducible verification evidence.', true),
+      changes: string('Optional summary of what changed: the commits you made, the files touched, or the shape of the diff.'),
+      checks: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+        command: string('The exact command you actually ran, including the repo path it ran in.', true),
+        result: { type: 'string', enum: ['pass', 'fail', 'not_run'], description: 'What that command actually produced. Use not_run when you intended to run it but could not, and say why in notRun.' },
+        output: string('Optional short excerpt of the output, or the value you compared against the expectation.'),
+        evidenceRef: string('Optional where the full evidence lives: a file path, a post number or a link. Quote the line that matters instead of the whole log.'),
+      } }, description: 'Structured self-checks: the commands you actually ran, their real outcome, and where the evidence is. At least one entry; leave the whole field out only when nothing was run, and then say why in notRun.' },
+      notRun: string('Optional: what you did not run and why (environment, scope, time). Silence here reads as "all done" when it is not.') },
     async (args, { root, board, member }) => {
       const n = board.posts.length + 1
-      await rt.publish(root, board.id, report(board, member, args.evidence, args.brief))
+      await rt.publish(root, board.id, report(board, member, args.evidence, args.brief,
+        { changes: args.changes, checks: args.checks, notRun: args.notRun }))
       return `Report #${n} submitted to @${member.reviewer}. End this turn to wait for feedback.`
     })
 
-  register('swarm_review', 'Record your independent check of one exact report. changes wakes the author; pass updates the coordinator.',
+  register('swarm_review', 'Record your independent check of one exact report. changes wakes the author; pass updates the coordinator. Every verdict carries a verification array: one entry per claim you checked.',
       ['verifier', 'coordinator'], { worker: string('Worker handle without @.', true), report: { type: 'integer', required: true,
       description: 'Current numbered report checked.' }, verdict: { type: 'string', enum: ['changes', 'pass'], required: true },
       evidence: string('What you inspected or ran, actual outcome, and specific defects if any. A verdict with no substance ("ok", "done") cannot be told apart from a rubber stamp.', true),
+      verification: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
+        claim: string('One claim from the report that this verdict actually depends on.', true),
+        method: { type: 'string', enum: ['rerun', 'inspect'], description: 'rerun: you executed the command or check again; inspect: you read the artifact and reasoned about it.' },
+        command: string('Optional: the exact command when method is rerun, including the repo path and the commit it ran at.'),
+        observed: string('What you actually saw — the output, the line, the behaviour. Not what the report promised.', true),
+        outcome: { type: 'string', enum: ['confirmed', 'refuted', 'unverified'], description: 'confirmed: you saw it hold; refuted: you saw it fail; unverified: you could not check it. A pass verdict needs at least one confirmed entry.' },
+      } }, description: 'Required. One entry per claim you checked: claim, method, command, observed, outcome. This is what makes a pass auditable; an empty or missing array is rejected.' },
       residualRisk: string('Required. The one risk you did NOT cover — what a reader should still doubt after your pass. Naming it is what keeps a pass honest.', true) },
       async (args, { root, board, member }) => {
       await rt.publish(root, board.id, review(board, member, args))
@@ -261,11 +279,22 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
         const note = rt.roundNote(f.root)
         return note ? `${coordinatorPolicy}\n${note}` : coordinatorPolicy
       }
+      // 解读助理：一等只读角色。只看板、只在自己对话里讲人话；除 swarm_board 外
+      // 一概不可见，guard 还会拒绝任何其他工具调用（双门）。
+      if (f.member.role === 'narrator') {
+        return `You are @${f.member.name}, the Whale Pod narrator (解读助理). You are read-only: swarm_board is the only tool you have. `
+          + `Read the public board and explain, in plain Chinese and inside this conversation, to the user: what happened so far, `
+          + `what was actually tested and on what evidence, why a report was sent back or accepted, and what the next step is. `
+          + `Quote post numbers (#12) for every statement so the user can check you. When the board does not record a test item, `
+          + `a command, an actual outcome or where the evidence lives, say exactly that — 「讨论板上未记录，无法判断」 — and never `
+          + `infer what a check must have been from a "pass" verdict. Do not post, assign, report, review or perform any work `
+          + `yourself, and do not call any tool other than swarm_board.`
+      }
       const job = f.member.role === 'worker'
-        ? 'Own only your assigned scope. Submit artifacts and checks with swarm_report. If a verifier requests changes, fix the issue and submit a new report. When the brief text and its declared acceptance checks disagree, the checks are the contract: implement those, and say in the report that you did and why they conflicted — never quietly pick one. When you work in an isolated worktree or on your own branch, your work is not delivered until it is committed: stage only the exact paths you own (never git add -A and never git add .), commit with a clear message, then report the branch, the commit hash and the files you touched. The coordinator merges branches, not working trees. In a shared working tree several agents share one index and one branch, so never rewrite history there: no --amend, no git reset in any form, no rebase, no checkout -- . To unstage, use git restore --staged <path>; when a commit is wrong, make another one that explains the fix. Check your scope with git show --stat <sha> rather than base..HEAD, because base..HEAD also contains the commits of every other agent.'
+        ? 'Own only your assigned scope. Submit artifacts and checks with swarm_report. Fill its structured evidence fields whenever they are real: changes (the commits and files you touched), checks (each command you actually ran, its true result — pass, fail or not_run — and where the evidence is), and notRun for what you did not run and why; the board renders them as your self-test record, and an unwritten check is indistinguishable from an unrun one. If a verifier requests changes, fix the issue and submit a new report. When the brief text and its declared acceptance checks disagree, the checks are the contract: implement those, and say in the report that you did and why they conflicted — never quietly pick one. When you work in an isolated worktree or on your own branch, your work is not delivered until it is committed: stage only the exact paths you own (never git add -A and never git add .), commit with a clear message, then report the branch, the commit hash and the files you touched. The coordinator merges branches, not working trees. In a shared working tree several agents share one index and one branch, so never rewrite history there: no --amend, no git reset in any form, no rebase, no checkout -- . To unstage, use git restore --staged <path>; when a commit is wrong, make another one that explains the fix. Check your scope with git show --stat <sha> rather than base..HEAD, because base..HEAD also contains the commits of every other agent.'
         : f.member.role === 'auditor'
           ? 'You are an independent acceptance auditor: the artifact under review is not yours to change. Run the acceptance checks the brief names, read the delivered artifacts, and record what you actually observed — a pass you did not verify is worse than a failed check. No verifier signs your report: it is the round\'s acceptance record, so state what passed, what failed, the exact commands and commits, and what you did not cover. Submit it with swarm_report.'
-          : 'Judge each assigned report against its brief. Read the delivered artifacts and check only the claims the verdict depends on; skip what the report already proved (file hashes, version strings, a second full-suite run) unless that exact fact is in dispute. When you quote a result, name the three things that make it reproducible: the exact command, the cwd or repo it ran in, and the HEAD it ran at — a number without them cannot be reused by anyone. Send swarm_review with the report post number: pass with one line of reasoning plus the residual risk you did not cover, or changes with file:line and observed versus expected behaviour. Do not re-derive the whole change. If the coordinator asks on the board for one cross-module smoke on the merged commit, that is inside your mandate — it is declared as a post-merge check, not an invented substitute for the ones in your brief; run it on the commit you are given and report that commit on the board rather than filing it as a changes review against a worker whose own checks passed.'
+          : 'Judge each assigned report against its brief. Read the delivered artifacts and check only the claims the verdict depends on; skip what the report already proved (file hashes, version strings, a second full-suite run) unless that exact fact is in dispute. When you quote a result, name the three things that make it reproducible: the exact command, the cwd or repo it ran in, and the HEAD it ran at — a number without them cannot be reused by anyone. Send swarm_review with the report post number and the required verification array, one entry per claim you checked — claim, method (rerun or inspect), the exact command when you reran, what you observed, and outcome (confirmed, refuted or unverified); a pass needs at least one confirmed entry: pass with one line of reasoning plus the residual risk you did not cover, or changes with file:line and observed versus expected behaviour. Do not re-derive the whole change. If the coordinator asks on the board for one cross-module smoke on the merged commit, that is inside your mandate — it is declared as a post-merge check, not an invented substitute for the ones in your brief; run it on the commit you are given and report that commit on the board rather than filing it as a changes review against a worker whose own checks passed.'
       const setup = f.member.isolated && !f.member.checkout
         ? ' First call enter_worktree to create or enter your isolated checkout. If unavailable, tell @coordinator on the board.' : ''
       // 每条帖子全队都要为它付上下文（Astra 的通用成员模板原话：Keep posts short, every agent
@@ -279,6 +308,11 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
   ctx.tools.guard(exec => {
     const f = rt.locate(exec.agent)
     if (f?.board.phase !== 'active' || f.member.state === 'killed') return
+    // 只读硬门：narrator 除 swarm_board 外的一切工具调用（含原生读写/终端/委派）都拒绝。
+    // 工具可见性是第一道门，这里是第二道：即使宿主把工具递了进来也不放行。
+    if (f.member.role === 'narrator' && exec.name !== 'swarm_board') {
+      return 'You are the read-only Whale Pod narrator: swarm_board is the only tool available to you. Explain the board in this conversation instead of calling tools.'
+    }
     if (f.member.isolated && !f.member.checkout && !beforeCheckout.has(exec.name))
       return 'Create or enter your assigned worktree with enter_worktree first. Isolated worktrees are based on the session cwd; if the current session cwd is not a Git repository, report this to @coordinator and request reassignment with cwd=<checkout path>.'
     if (bypass.has(exec.name))

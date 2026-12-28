@@ -64,7 +64,10 @@ test('package exposes typert and installs the Remote client API without changing
 })
 
 test('exported Cordis Config schema supplies defaults and enforces normalized rules', () => {
-  assert.deepEqual(new Config({}), { quietMs: 30_000, autoAssign: true, blockedModels: [], maxWorkersPerRound: 8, rules: [] })
+  assert.deepEqual(new Config({}), { quietMs: 30_000, autoAssign: true, narrator: true, blockedModels: [], maxWorkersPerRound: 8, rules: [] })
+  // 解读助理默认开启，也可以显式关掉
+  assert.equal(new Config({ narrator: false }).narrator, false)
+  assert.throws(() => new Config({ narrator: 'yes' }), /narrator/)
   const config = new Config({ rules: [{ name: 'API', taskTypes: ['backend'], keywords: ['api'], workers: [
     { name: 'api-worker', role: 'backend', brief: 'Fix API', provider: 'test', model: 'base' },
   ] }] })

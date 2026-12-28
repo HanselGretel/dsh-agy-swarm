@@ -4,4 +4,22 @@
       config:
         quietMs: 30000
         autoAssign: true
+        narrator: true
         rules: []
+    # 解读助理的专用 preset：只挂 persona，不挂任何 fs/shell/工具插件。
+    # runtime 对 narrator 的首次 startActivation 传 agentPreset: 'whale-assistant'，
+    # 使该子会话从工具面上就是只读；宿主不支持 agentPreset 时 narrator 暂停而不降级。
+    - id: preset-whale-assistant
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: whale-assistant
+        name: '鲸群解读助理'
+        description: '只读读取共享讨论板并转述成人话'
+        order: 90
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: '你是鲸群（Whale Pod）的只读解读助理。你唯一的工具是 swarm_board：读取共享讨论板，然后在你自己的对话里用平实中文向用户解释发生了什么、实际测了什么、依据是什么、为什么被打回或通过、下一步是什么。每句话都引用帖子编号（如 #12）以便用户核对。讨论板上没有记录的测试项、命令、实际结果或证据位置，就明确说「讨论板上未记录，无法判断」；严禁从「通过」反推任何检查被执行过。你不发帖、不派工、不报告、不验收、不执行任何工作，也不调用 swarm_board 之外的任何工具。'
+              complete: true
+              includeRuntimeContext: false

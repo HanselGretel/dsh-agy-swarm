@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EVENT, boardText, byName, finish, message, openBoard, plan, projection, report, retire, review, revise } from '../src/board.js'
-import { boardAt, deliveryFacts } from '../src/facts.js'
+import { boardAt, currentPass, deliveryFacts, indexHistory } from '../src/facts.js'
 
 const root = { id: 'root-a', model: { current: () => ({ provider: 'test', model: 'base' }) } }
+
+// 0.9.70：review() 必须携带逐条独立核验（verification）；这里给所有既有用例一条
+// 合法的核验记录，保持原断言语义不变。
+const verify = (outcome = 'confirmed', extra = {}) => [{
+  claim: 'The delivered report matches the board record.',
+  method: 'inspect',
+  observed: 'Read the report and the board; they match.',
+  outcome,
+  ...extra,
+}]
 
 test('member pages include reviews of that worker in both latest and explicit cursor mode', () => {
   const board = openBoard(root, 'Paging')
@@ -66,7 +76,8 @@ test('a changed report or replacement brief invalidates approval', () => {
   j.append(plan(j.board, { workers: workers(1) }))
   const w = () => byName(j.board, 'fix-1')
   const v = () => byName(j.board, 'verifier')
-  const check = (n, verdict) => review(j.board, v(), { worker: w().name, report: n, verdict, evidence: 'Independently ran the check.', residualRisk: 'Other call sites not re-run.' })
+  const check = (n, verdict) => review(j.board, v(), { worker: w().name, report: n, verdict, evidence: 'Independently ran the check.',
+    residualRisk: 'Other call sites not re-run.', verification: verify(verdict === 'pass' ? 'confirmed' : 'refuted') })
   const originalBrief = w().briefNo
   j.append({ update: [{ id: w().id, cursor: originalBrief }] })
   j.append(report(j.board, w(), 'first version', originalBrief))
@@ -145,7 +156,7 @@ test('retiring a verifier transfers pending reports to a new identity', () => {
   assert.deepEqual(j.board.posts.at(-1).to, ['verifier-2'])
   assert.throws(() => message(j.board, 'user', '@verifier old target'), /retired/)
   j.append(review(j.board, byName(j.board, 'verifier-2'), { worker: worker.name, report: byName(j.board, worker.name).report,
-    verdict: 'pass', evidence: 'Verified after the handoff.', residualRisk: 'Snapshot reuse beyond this check.' }))
+    verdict: 'pass', evidence: 'Verified after the handoff.', residualRisk: 'Snapshot reuse beyond this check.', verification: verify() }))
   assert.equal(finish(j.board, 'done').phase, 'complete')
 })
 
@@ -158,7 +169,7 @@ test('typed signoffs ignore names and verdicts in evidence; each replay frame ke
   j.append({ update: [{ id: worker().id, cursor: brief }] })
   j.append(report(j.board, worker(), 'work evidence', brief))
   j.append(review(j.board, verifier(), { worker: worker().name, report: worker().report, verdict: 'changes', residualRisk: 'Remaining call sites not re-run.',
-    evidence: 'Expected [pass] but tests fail. Cross-checked with @fix-2.' }))
+    evidence: 'Expected [pass] but tests fail. Cross-checked with @fix-2.', verification: verify('refuted') }))
   const before = j.board.posts.length
   assert.equal(deliveryFacts(worker(), j.board.posts, j.board.members).passed, false)
   assert.equal(deliveryFacts(byName(j.board, 'fix-2'), j.board.posts, j.board.members).review, null)
@@ -183,7 +194,7 @@ test('an existing v1 assignment can receive a version-bound report after upgrade
   assert.equal(report(j.board, w(), 'in-flight legacy invocation').posts[0].fact.briefNo, no)
   j.append(report(j.board, w(), 'Delivered after upgrade.', no))
   j.append(review(j.board, byName(j.board, 'verifier'), { worker: w().name, report: w().report,
-    verdict: 'pass', evidence: 'Checked the files.', residualRisk: 'Snapshot reuse beyond this check.' }))
+    verdict: 'pass', evidence: 'Checked the files.', residualRisk: 'Snapshot reuse beyond this check.', verification: verify() }))
   assert.equal(finish(j.board, 'Verified.').phase, 'complete')
 })
 
@@ -274,7 +285,8 @@ test('only the live verifier identity can review the exact current assignment', 
   const verifier = byName(j.board, 'verifier')
   j.append({ update: [{ id: worker().id, cursor: worker().briefNo }] })
   j.append(report(j.board, worker(), 'implementation', worker().briefNo))
-  const args = { worker: worker().name, report: worker().report, verdict: 'pass', evidence: 'Checked independently.', residualRisk: 'Snapshot reuse beyond this check.' }
+  const args = { worker: worker().name, report: worker().report, verdict: 'pass', evidence: 'Checked independently.',
+    residualRisk: 'Snapshot reuse beyond this check.', verification: verify() }
   assert.throws(() => review(j.board, { ...verifier, id: 'stale-session' }, args), /assigned verifier/)
   const damaged = structuredClone(j.board)
   byName(damaged, 'fix-1').brief = 'Another task'
@@ -384,7 +396,7 @@ test('verify: self 不建独立验收员，由协调者代验并签收', () => {
     j.append({ update: [{ id: member().id, cursor: member().briefNo }] })
     j.append(report(j.board, member(), 'implementation', member().briefNo))
     j.append(review(j.board, coordinator,
-      { worker: name, report: member().report, verdict: 'pass', evidence: 'Ran the seam check.', residualRisk: 'Snapshot reuse beyond this check.' }))
+      { worker: name, report: member().report, verdict: 'pass', evidence: 'Ran the seam check.', residualRisk: 'Snapshot reuse beyond this check.', verification: verify() }))
     assert.equal(member().verdict, 'pass')
   }
   // 0.9.26 起，多 worker 轮次收队必须留下合并线冒烟凭据（或显式不适用理由）
@@ -430,7 +442,7 @@ test('签收必须给出残余风险，且它进帖子与事实两处', () => {
   const base = { worker: worker().name, report: worker().report, verdict: 'pass', evidence: 'Read the diff.' }
   assert.throws(() => review(j.board, verifier, base), /residualRisk/)
   assert.throws(() => review(j.board, verifier, { ...base, residualRisk: 'short' }), /at least 8 characters/)
-  j.append(review(j.board, verifier, { ...base, residualRisk: 'The mobile layout was not re-rendered.' }))
+  j.append(review(j.board, verifier, { ...base, residualRisk: 'The mobile layout was not re-rendered.', verification: verify() }))
   const post = j.board.posts.at(-1)
   assert.match(post.text, /Residual risk: The mobile layout was not re-rendered\./)
   assert.equal(post.fact.residualRisk, 'The mobile layout was not re-rendered.', '事实里也要有，才能被门禁读到')
@@ -514,7 +526,7 @@ test('多 worker 轮次收队必须留下合并线冒烟凭据，或显式说明
       const member = () => byName(j.board, w.name)
       j.append(report(j.board, member(), 'done', member().briefNo))
       j.append(review(j.board, verifier, { worker: w.name, report: member().report, verdict: 'pass',
-        evidence: 'Read the diff.', residualRisk: 'Only this path was checked.' }))
+        evidence: 'Read the diff.', residualRisk: 'Only this path was checked.', verification: verify() }))
     }
     return { j, coordinator }
   }
@@ -560,7 +572,7 @@ test('finish 凭据里的 commit 必须能被本地 git 证实存在', () => {
       j.append({ update: [{ id: w.id, cursor: w.briefNo }] })
       j.append(report(j.board, member(), 'done', member().briefNo))
       j.append(review(j.board, verifier, { worker: w.name, report: member().report, verdict: 'pass',
-        evidence: 'Read the diff.', residualRisk: 'Only this path was checked.' }))
+        evidence: 'Read the diff.', residualRisk: 'Only this path was checked.', verification: verify() }))
     }
     return j
   }
@@ -617,4 +629,145 @@ test('a batch mixing workers and an auditor still groups only the workers under 
   assert.equal(byName(board, 'fix-1').reviewer, 'verifier')
   assert.equal(byName(board, 'release-check').reviewer, 'coordinator')
   assert.equal(byName(board, 'release-check').role, 'auditor')
+})
+
+// 0.9.70 阶段 1：结构化验收证据。报告带 changes/checks/notRun，签收带逐条 verification，
+// 帖子原文与 fact 两处都能看到「测了啥、凭啥过」。
+test('报告的结构化自测证据进 fact 与帖子原文，校验非法输入', () => {
+  const j = journal()
+  j.append(plan(j.board, { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const worker = () => byName(j.board, 'fix-1')
+  j.append({ update: [{ id: worker().id, cursor: worker().briefNo }] })
+  j.append(report(j.board, worker(), 'Implemented and ran the checks.', worker().briefNo, {
+    changes: 'src/board.js: report evidence fields; test: coverage.',
+    checks: [
+      { command: 'npm test --test-name-pattern evidence', result: 'pass', output: 'pass 1, fail 0' },
+      { command: 'node seam.mjs', result: 'fail', evidenceRef: '#14' },
+      { command: 'npm run e2e', result: 'not_run' },
+    ],
+    notRun: 'e2e needs a live browser session; covered by manual check instead.',
+  }))
+  const post = j.board.posts.at(-1)
+  assert.equal(post.fact.type, 'report')
+  assert.equal(post.fact.changes, 'src/board.js: report evidence fields; test: coverage.')
+  assert.deepEqual(post.fact.checks, [
+    { command: 'npm test --test-name-pattern evidence', result: 'pass', output: 'pass 1, fail 0' },
+    { command: 'node seam.mjs', result: 'fail', evidenceRef: '#14' },
+    { command: 'npm run e2e', result: 'not_run' },
+  ])
+  assert.equal(post.fact.notRun, 'e2e needs a live browser session; covered by manual check instead.')
+  // 讨论板原文本身也要看得见测了什么——不用打开 UI 证据卡。
+  assert.match(post.text, /Changes: src\/board\.js: report evidence fields/)
+  assert.match(post.text, /Checks:\n- \[pass\] npm test --test-name-pattern evidence -> pass 1, fail 0/)
+  assert.match(post.text, /- \[fail\] node seam\.mjs -> #14/)
+  assert.match(post.text, /- \[not_run\] npm run e2e\n/)
+  assert.match(post.text, /Not run: e2e needs a live browser session/)
+  // 校验：空 checks、非法 result、空 command、空 output 都要被拒绝。
+  assert.throws(() => report(j.board, worker(), 'again', worker().briefNo, { checks: [] }), /at least one/)
+  assert.throws(() => report(j.board, worker(), 'again', worker().briefNo,
+    { checks: [{ command: 'x', result: 'maybe' }] }), /result must be pass, fail or not_run/)
+  assert.throws(() => report(j.board, worker(), 'again', worker().briefNo,
+    { checks: [{ result: 'pass' }] }), /checks\[0\]\.command/)
+  assert.throws(() => report(j.board, worker(), 'again', worker().briefNo,
+    { checks: [{ command: 'x', result: 'pass', output: '  ' }] }), /checks\[0\]\.output/)
+  assert.throws(() => report(j.board, worker(), 'again', worker().briefNo, { changes: '  ' }), /changes requires text/)
+  assert.throws(() => report(j.board, worker(), 'again', worker().briefNo, { notRun: '  ' }), /notRun requires text/)
+})
+
+test('不带结构字段的报告仍然合法：旧路径不回归', () => {
+  const j = journal()
+  j.append(plan(j.board, { workers: workers(1) }))
+  const worker = () => byName(j.board, 'fix-1')
+  j.append({ update: [{ id: worker().id, cursor: worker().briefNo }] })
+  j.append(report(j.board, worker(), 'plain evidence only', worker().briefNo))
+  const post = j.board.posts.at(-1)
+  assert.equal(post.text, 'plain evidence only')
+  assert.equal('changes' in post.fact, false)
+  assert.equal('checks' in post.fact, false)
+  assert.equal('notRun' in post.fact, false)
+})
+
+test('签收必须携带逐条核验，pass 至少一条 confirmed，字段与枚举被校验', () => {
+  const j = journal()
+  j.append(plan(j.board, { workers: workers(1) }))
+  const worker = () => byName(j.board, 'fix-1')
+  const verifier = byName(j.board, 'verifier')
+  j.append({ update: [{ id: worker().id, cursor: worker().briefNo }] })
+  j.append(report(j.board, worker(), 'implementation', worker().briefNo))
+  const base = { worker: worker().name, report: worker().report, verdict: 'pass',
+    evidence: 'Read the diff.', residualRisk: 'Only this path was checked.' }
+  // 缺 verification / 空数组 / 非数组都拒绝
+  assert.throws(() => review(j.board, verifier, base), /Record your verification entries/)
+  assert.throws(() => review(j.board, verifier, { ...base, verification: [] }), /Record your verification entries/)
+  assert.throws(() => review(j.board, verifier, { ...base, verification: 'ok' }), /Record your verification entries/)
+  // pass 没有任何 confirmed 也拒绝——盖章不是验收
+  assert.throws(() => review(j.board, verifier, { ...base,
+    verification: [{ claim: 'c', method: 'inspect', observed: 'o', outcome: 'unverified' }] }),
+    /needs at least one verification entry with outcome confirmed/)
+  // 逐条字段校验
+  assert.throws(() => review(j.board, verifier, { ...base,
+    verification: [{ claim: '', method: 'inspect', observed: 'o', outcome: 'confirmed' }] }), /claim/)
+  assert.throws(() => review(j.board, verifier, { ...base,
+    verification: [{ claim: 'c', method: 'guess', observed: 'o', outcome: 'confirmed' }] }), /method must be rerun or inspect/)
+  assert.throws(() => review(j.board, verifier, { ...base,
+    verification: [{ claim: 'c', method: 'rerun', observed: ' ', outcome: 'confirmed' }] }), /observed/)
+  assert.throws(() => review(j.board, verifier, { ...base,
+    verification: [{ claim: 'c', method: 'rerun', observed: 'o', outcome: 'maybe' }] }), /outcome must be confirmed, refuted or unverified/)
+  assert.throws(() => review(j.board, verifier, { ...base,
+    verification: [{ claim: 'c', method: 'rerun', command: ' ', observed: 'o', outcome: 'confirmed' }] }), /command/)
+  // 合法签收：fact 与帖子原文两处都落核验记录
+  j.append(review(j.board, verifier, { ...base, verification: [
+    { claim: 'The seam check passes.', method: 'rerun', command: 'node seam.mjs', observed: 'seam: ok, exit 0', outcome: 'confirmed' },
+    { claim: 'Coverage stays above the bar.', method: 'inspect', observed: 'No assertion was deleted in the diff.', outcome: 'confirmed' },
+  ] }))
+  const post = j.board.posts.at(-1)
+  assert.equal(post.fact.verification.length, 2)
+  assert.deepEqual(post.fact.verification[0],
+    { claim: 'The seam check passes.', method: 'rerun', command: 'node seam.mjs', observed: 'seam: ok, exit 0', outcome: 'confirmed' })
+  assert.match(post.text, /Verification:\n- \[confirmed\/rerun\] The seam check passes\. -> seam: ok, exit 0 \(command: node seam\.mjs\)/)
+  assert.match(post.text, /- \[confirmed\/inspect\] Coverage stays above the bar\. -> No assertion was deleted in the diff\./)
+  assert.equal(finish(j.board, 'Signed with records.').phase, 'complete')
+})
+
+test('changes 结论也带逐条核验：refuted 是合法结局', () => {
+  const j = journal()
+  j.append(plan(j.board, { workers: workers(1) }))
+  const worker = () => byName(j.board, 'fix-1')
+  const verifier = byName(j.board, 'verifier')
+  j.append({ update: [{ id: worker().id, cursor: worker().briefNo }] })
+  j.append(report(j.board, worker(), 'implementation', worker().briefNo))
+  j.append(review(j.board, verifier, { worker: worker().name, report: worker().report, verdict: 'changes',
+    evidence: 'The seam check fails.', residualRisk: 'Other call sites not re-run.',
+    verification: [{ claim: 'The seam check passes.', method: 'rerun', command: 'node seam.mjs', observed: 'seam: mismatch', outcome: 'refuted' }] }))
+  assert.equal(worker().verdict, 'changes')
+  assert.equal(j.board.posts.at(-1).fact.verification[0].outcome, 'refuted')
+})
+
+// 旧板兼容：没有任何新字段的 v1 事实（report 无 changes/checks、review 无 verification）
+// 必须照常回放、照常被 finish 接受——升级不能把历史轮次变成永久卡死。
+test('旧板缺新字段仍可回放并完成（不因升级永久卡死）', () => {
+  const j = journal()
+  j.append(plan(j.board, { workers: workers(1) }))
+  const worker = () => byName(j.board, 'fix-1')
+  const brief = worker().briefNo
+  j.append({ update: [{ id: worker().id, cursor: brief }] })
+  j.append(report(j.board, worker(), 'legacy evidence text', brief))
+  j.append(review(j.board, byName(j.board, 'verifier'), { worker: worker().name, report: worker().report,
+    verdict: 'pass', evidence: 'Checked the files.', residualRisk: 'Snapshot reuse beyond this check.', verification: verify() }))
+  // 手工剥掉事件里的新字段，模拟旧版本写下的板（journal 的 state 是 zod 解析副本，
+  // 必须改原始事件，重放才会走「旧板」路径）。
+  for (const event of j.history) {
+    for (const post of event.data?.posts ?? []) {
+      if (post.fact?.type === 'report') for (const key of ['changes', 'checks', 'notRun']) delete post.fact[key]
+      if (post.fact?.type === 'review') delete post.fact.verification
+    }
+  }
+  const replay = j.history.reduce((acc, event) => projection.apply(acc, event), projection.init({ id: root.id }, 0))
+  const board = replay.board
+  const reportPost = board.posts.find(p => p.kind === 'report')
+  const reviewPost = board.posts.find(p => p.kind === 'review')
+  assert.equal('checks' in reportPost.fact, false)
+  assert.equal('verification' in reviewPost.fact, false)
+  assert.equal(currentPass(byName(board, 'fix-1'), indexHistory(board).forMember(byName(board, 'fix-1'))), true)
+  assert.equal(finish(board, 'legacy round still completes').phase, 'complete')
 })

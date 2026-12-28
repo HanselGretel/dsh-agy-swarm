@@ -56,7 +56,8 @@ function finishHarness(options = {}) {
     append({ update: [{ id: member().id, cursor: member().briefNo }] })
     append(report(state.board, member(), 'done', member().briefNo))
     append(review(state.board, verifier, { worker: name, report: member().report, verdict: 'pass',
-      evidence: 'Read the diff.', residualRisk: 'Only this path was checked.' }))
+      evidence: 'Read the diff.', residualRisk: 'Only this path was checked.',
+      verification: [{ claim: 'The delivered diff stays inside the brief.', method: 'inspect', observed: 'Read the diff; scope matches.', outcome: 'confirmed' }] }))
   }
 
   const tools = new Map()

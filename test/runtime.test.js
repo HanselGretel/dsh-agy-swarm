@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { SwarmAutoStart } from '../src/auto.js'
 import { command } from '../index.js'
-import { byName, message, note, plan, projection, retire } from '../src/board.js'
+import { byName, finish, message, note, plan, projection, report, retire, review } from '../src/board.js'
 import { normalizeConfig } from '../src/config.js'
 import { SwarmRuntime } from '../src/runtime.js'
 import { registerSwarmTools, switchModel } from '../src/tools.js'
@@ -1599,4 +1599,151 @@ test('an auditor keeps the round alive: not reaped as empty, and killed when the
   assert.equal(f.read().phase, 'active', 'the empty-round reaper must not close a round with an auditor on it')
   f.rt.close(f.root, f.read(), { phase: 'stopped', posts: [] })
   assert.equal(byName(f.read(), 'release-check').state, 'killed', 'stopping the round kills the auditor too')
+})
+
+// ---- 0.9.70 解读助理（narrator）：一等只读角色，自动加入、增量播报、不进交付统计 ----
+
+const verified = () => [
+  { claim: 'The delivered change matches the brief.', method: 'inspect', observed: 'Read the diff; scope matches.', outcome: 'confirmed' },
+]
+
+test('narrator 开启时自动加入：名字/角色/显示名正确，不计入交付成员', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  const narrator = byName(f.read(), 'assistant')
+  assert.equal(narrator.role, 'narrator')
+  assert.equal(narrator.displayName, '解读助理')
+  assert.equal(narrator.reviewer, undefined, 'narrator 不配验收者')
+  assert.equal(narrator.briefNo, undefined, 'narrator 不带编号简报')
+  // goal 不是触发帖：开局只有 narrator 时它不被唤醒，也不算 busy
+  assert.equal(f.starts.some(s => s.label === '@assistant'), false)
+  assert.equal(f.rt.busy(f.root), false)
+  // 不开启时不增员（默认配置）
+  const off = fixture(t)
+  assert.equal(off.read().members.some(m => m.role === 'narrator'), false)
+})
+
+test('narrator 不占 maxWorkersPerRound：人数上限只数执行者', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true, maxWorkersPerRound: 1 })
+  await f.publish(plan(f.read(), { workers: [{ name: 'solo', brief: 'One worker only' }] }))
+  assert.equal(f.read().members.filter(m => m.role === 'worker').length, 1)
+  assert.equal(byName(f.read(), 'assistant').role, 'narrator', 'narrator 在场')
+  assert.equal(f.read().phase, 'active', '上限 1 也容得下 narrator：它不是执行者')
+})
+
+test('narrator 首次启动带 whale-assistant preset；其他成员不带', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  await f.publish(plan(f.read(), two))
+  const narratorSpec = f.starts.find(s => s.label === '@assistant')
+  assert.ok(narratorSpec, 'narrator 被启动')
+  assert.equal(narratorSpec.agentPreset, 'whale-assistant')
+  assert.equal(f.starts.filter(s => s.label !== '@assistant').every(s => s.agentPreset === undefined), true,
+    '其他成员不传 agentPreset')
+})
+
+test('finish 不被 narrator 阻塞：只有 worker/auditor 满足即可收队', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  await f.publish(plan(f.read(), { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const worker = () => byName(f.read(), 'fix-1')
+  const verifier = byName(f.read(), 'verifier')
+  await f.publish({ update: [{ id: worker().id, cursor: worker().briefNo }] })
+  await f.publish(report(f.read(), worker(), 'done with checks', worker().briefNo,
+    { changes: 'one file', checks: [{ command: 'node -e 0', result: 'pass' }] }))
+  await f.publish(review(f.read(), verifier, { worker: worker().name, report: worker().report, verdict: 'pass',
+    evidence: 'Read the diff.', residualRisk: 'Only this path was checked.', verification: verified() }))
+  // narrator 尚未消费 review 触发帖也照样收队
+  const done = finish(f.read(), 'All workers verified.')
+  assert.equal(done.phase, 'complete')
+  f.rt.close(f.root, f.read(), done)
+  assert.equal(f.read().phase, 'complete')
+})
+
+test('narrator 增量播报：普通帖不唤醒，报告/评审批次包含中间帖子，cursor 推进后不重发', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  await f.publish(plan(f.read(), { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const narrator = byName(f.read(), 'assistant')
+  assert.equal(narrator.started, true, '简报触发了首批（含 goal）')
+  // 首批走 startActivation（未启动），prompt 里就是送达文本。
+  const firstSpec = f.starts.find(s => s.label === '@assistant')
+  assert.ok(firstSpec.prompt[0].text.includes('Swarm objective'), '首批包含 goal')
+  assert.ok(firstSpec.prompt[0].text.includes('[brief]'), '首批包含简报帖')
+  const cursor = f.read().members.find(m => m.id === narrator.id).cursor
+  // 只有普通闲聊帖：不唤醒
+  await f.publish(message(f.read(), 'user', '路过，看看进度'))
+  assert.equal(f.rt.pending(f.read(), byName(f.read(), 'assistant')).length, 0, '普通帖子不唤醒 narrator')
+  assert.equal(f.sent.filter(item => item.id === narrator.id).length, 0, '首批走 startActivation，普通帖后更没有 sendMessage')
+  // 报告是触发帖：批次包含中间的普通帖与报告帖本身
+  const worker = () => byName(f.read(), 'fix-1')
+  await f.publish({ update: [{ id: worker().id, cursor: worker().briefNo }] })
+  await f.publish(report(f.read(), worker(), 'implementation', worker().briefNo,
+    { changes: 'a.js', checks: [{ command: 'node -e 0', result: 'pass' }] }))
+  // publish 内部已经投递：第二批经 sendMessage（已启动）送达，一次 turn 合批消费。
+  const second = f.sent.filter(item => item.id === narrator.id).at(-1)
+  assert.ok(second, '报告触发了第二批')
+  assert.ok(second.text.includes('路过，看看进度'), '中间普通帖也进批次')
+  assert.ok(second.text.includes('[report]'), '报告帖在批次末尾')
+  assert.ok(second.text.includes('Changes: a.js') && second.text.includes('[pass] node -e 0'),
+    '结构化证据随报告原文一起送达，narrator 能据此转述')
+  assert.equal(f.rt.pending(f.read(), byName(f.read(), 'assistant')).length, 0, 'cursor 推进后不重发')
+  assert.ok(f.read().members.find(m => m.id === narrator.id).cursor > cursor)
+})
+
+test('narrator：显式 @assistant 提及触发唤醒', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  // 开局只有 goal：不唤醒
+  assert.equal(f.starts.some(s => s.label === '@assistant'), false)
+  await f.publish(message(f.read(), 'user', '@assistant 给我讲讲现在进展'))
+  assert.equal(byName(f.read(), 'assistant').started, true)
+  const spec = f.starts.find(s => s.label === '@assistant')
+  assert.ok(spec.prompt[0].text.includes('给我讲讲现在进展'), '显式提及帖触发唤醒')
+  assert.ok(spec.prompt[0].text.includes('Swarm objective'), 'goal 与提及帖同一批送达')
+  assert.equal(byName(f.read(), 'assistant').cursor, 2, 'cursor 一次推进到末帖')
+})
+
+test('narrator 不保活空轮：没有执行者时照常自动收尾', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  f.rt.emptyRoundTtlMs = 20
+  const id = f.read().id
+  f.rt.agentStatus(f.root, 'running')
+  f.rt.agentStatus(f.root, 'idle')
+  await new Promise(resolve => setTimeout(resolve, 80))
+  const after = f.read()
+  assert.equal(after.id, id)
+  assert.equal(after.phase, 'stopped', 'narrator 不让空轮一直挂着')
+})
+
+test('收队/停止时 narrator 随轮取消并置 killed', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  await f.publish(plan(f.read(), { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const narrator = byName(f.read(), 'assistant')
+  assert.equal(narrator.started, true)
+  f.rt.close(f.root, f.read(), { phase: 'stopped', posts: [] })
+  assert.ok(f.interrupts.includes(narrator.id), 'narrator 的子会话随轮取消')
+  assert.equal(f.read().members.find(m => m.id === narrator.id).state, 'killed')
+})
+
+test('重启恢复包含 narrator：挂在 working 的解读助理会被重新武装', async t => {
+  const f = fixture(t, undefined, 60_000, true, { narrator: true })
+  await f.publish(plan(f.read(), { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const narrator = byName(f.read(), 'assistant')
+  f.rt.onStart({ parentSessionId: f.root.id, id: narrator.id, runId: 'r1' })
+  assert.equal(byName(f.read(), 'assistant').state, 'working')
+
+  f.rt.restore(f.root)
+
+  assert.equal(byName(f.read(), 'assistant').state, 'waiting', '重启把挂在工作态的 narrator 重新武装')
+  const wake = f.read().posts.filter(post => post.kind === 'post' && post.to?.includes('assistant'))
+  assert.equal(wake.length, 1, '空收件箱需要一条唤醒帖，否则 deliver 会跳过它')
+  await f.rt.deliver(f.root, f.read().id)
+  assert.ok(f.sent.some(item => item.id === narrator.id && item.text.includes('Resume your existing assignment')))
+})
+
+test('narrator 启动失败（preset 不可用）会暂停，而不是回退继承全部工具', async t => {
+  const f = fixture(t, spec => {
+    if (spec.label === '@assistant') throw Object.assign(new Error('preset unavailable'), { code: 'SUBAGENT_PRESET_REJECTED' })
+  }, 60_000, true, { narrator: true })
+  await f.publish(plan(f.read(), { workers: [{ name: 'fix-1', brief: 'Do the fix' }] }))
+  const narrator = f.read().members.find(m => m.role === 'narrator')
+  assert.equal(narrator.state, 'paused', 'narrator 暂停，不抛异常也不回退')
+  assert.match(narrator.fault, /preset unavailable/)
+  assert.equal(byName(f.read(), 'fix-1').started, true, 'worker 不受影响')
 })

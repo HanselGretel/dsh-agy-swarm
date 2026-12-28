@@ -39,7 +39,7 @@ const SCHEMA = {
     properties: {
       id: 'string',
       name: 'string',
-      role: 'coordinator | worker | verifier | auditor | monitor',
+      role: 'coordinator | worker | verifier | auditor | monitor | narrator',
       brief: 'string',
       started: 'boolean',
       state: 'waiting | working | paused | killed',
@@ -81,7 +81,7 @@ const SCHEMA = {
       to: 'string[]',
       kind: 'goal | brief | post | report | review | monitor | notice | finish',
       text: 'string',
-      fact: 'optional typed brief, report, review, or retirement metadata; old snapshots use numbered posts',
+      fact: 'optional typed brief, report (optional changes/checks/notRun self-test evidence), review (optional residualRisk plus verification entries: claim/method/command/observed/outcome), retirement, or finish metadata; old snapshots use numbered posts',
     },
   },
   reportConvention: {

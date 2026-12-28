@@ -409,6 +409,9 @@ export const metricsExpression = String.raw`(() => {
       posts: document.querySelectorAll('.agy-post').length,
       graphNodes: document.querySelectorAll('.agy-graph-node').length,
       avatars: document.querySelectorAll('.agy-avatar-svg').length,
+      // 0.9.70 起讨论板页还有证据卡/助理卡的头像；时间线自己的头像数单独统计，
+      // 「每条帖子恰好一个头像」的断言才不会被卡片头像稀释或干扰。
+      timelineAvatars: document.querySelectorAll('.agy-discussion-list .agy-avatar-svg, .agy-discussion-list .agy-avatar-user-svg, .agy-discussion-list .agy-avatar-monitor-svg').length,
       userAvatars: document.querySelectorAll('.agy-avatar-user').length,
       roleAvatars: document.querySelectorAll('.agy-avatar-user, .agy-avatar-monitor').length,
       latestButton: Boolean(latestButton),

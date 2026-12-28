@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
-import { EVENT, LEAD, MONITOR, byName, line, note, openBoard, plan, retire } from './board.js'
+import { EVENT, LEAD, MONITOR, byName, line, note, narratorMember, openBoard, plan, retire } from './board.js'
 import { waitWithSignal } from './abort.js'
 import { boardIsLive } from './auto.js'
 import { MemberScheduler } from './scheduler.js'
@@ -81,6 +81,10 @@ const blocks = text => [{ type: 'text', text }]
  */
 export const DELIVERY_BATCH_DEBOUNCE_MS = 5_000
 const isChild = member => member.role === 'worker' || member.role === 'verifier' || member.role === 'auditor'
+// 拥有真实 DSH 子会话的成员：worker/verifier/auditor 之外还有 narrator（解读助理）。
+// isChild 仍然只算交付角色（投递、统计、空轮、收队都不含 narrator）；
+// hasChildSession 才是「这个成员底下真的挂着一个子会话，收队/重启要一起处理」。
+const hasChildSession = member => isChild(member) || member.role === 'narrator'
 // A child that still counts as present: a retired (killed) worker does not keep a round alive.
 const liveChild = board => board.members.some(m => isChild(m) && m.state !== 'killed')
 const sameRoute = (a, b) => a && b && a.provider === b.provider && a.model === b.model
@@ -262,6 +266,12 @@ export class SwarmRuntime {
     if (!this.ctx.subagents.getProvider('spawn')) throw new Error('The profile needs the DSH in-process spawn provider.')
     const board = openBoard(root, objective)
     prepare?.(board)
+    // 解读助理在 openBoard 之后、写入之前加入：不经 plan()/swarm_assign，不占
+    // maxWorkersPerRound，不需要 brief/report/verifier。只有配置明确 narrator === true 时
+    // 才创建（normalizeConfig 缺省为关闭，直接构造 runtime 的旧测试不受影响）。
+    if (this.policy().narrator === true && !board.members.some(m => m.name === 'assistant')) {
+      board.members.push(narratorMember())
+    }
     this.appendRecord(root.session, EVENT, { version: 1, rootId: root.id, boardId: board.id, open: board })
     if (active) this.roundNotes.delete(active.id)
     this.armEmptyRound(root, board)
@@ -656,6 +666,11 @@ export class SwarmRuntime {
               provider: 'spawn', parent: root, childId: m.id, name: this.hostName(m), label: '@' + m.name,
               prompt: blocks(prompt), delivery: 'caller', signal,
               maxDepth: this.ctx.subagents.resolveMaxDepth(),
+              // 解读助理必须挂在只挂 persona 的 whale-assistant preset 上（cordis.patch.yml），
+              // 从工具面杜绝读写。若该 preset 不可用或启动失败，narrator 暂停即可——
+              // 绝不回退成继承父会话的全部工具。DSH 0.3 之前的宿主没有 agentPreset 能力，
+              // 那时该角色不保证硬只读（spawn provider 的 capabilities.agentPreset 会拒绝）。
+              ...(m.role === 'narrator' && { agentPreset: 'whale-assistant' }),
               ...(m.route && { agentOptions: m.route }), ...(m.cwd && { cwd: m.cwd }),
             })
             // Lifecycle events cover cold resumes too. Always observe the receipt's rejection.
@@ -899,7 +914,7 @@ export class SwarmRuntime {
   resumeAfterRestart(root, board) {
     if (board?.phase !== 'active') return
     for (const m of board.members) {
-      if (!isChild(m) || m.state === 'killed' || m.role === 'monitor') continue
+      if (!hasChildSession(m) || m.state === 'killed' || m.role === 'monitor') continue
       if (this.ctx.agents.get(m.id)?.status === 'running') continue
       const restartAborted = m.state === 'paused' && m.fault === 'aborted'
       if (m.state !== 'working' && !restartAborted) continue
@@ -944,7 +959,8 @@ export class SwarmRuntime {
       this.timers.delete(id)
       const board = this.current(root, id)
       if (!board || root.status === 'running' || byName(board, LEAD).state === 'paused') return
-      if (board.members.some(m => m.state === 'working') || this.busy(root)) return
+      // 监控者只看交付成员：narrator 在转述不算「全员都在忙」，不该压住催办提醒。
+      if (board.members.some(m => m.state === 'working' && m.role !== 'narrator') || this.busy(root)) return
       // 没有 worker 的 board（命令回退或等待协调者派工）没有「缺报告/缺评审」可言：
       // 提醒只会变成会话里的一条噪声消息（真机上就是这样冒出来的）。
       if (!board.members.some(m => (m.role === 'worker' || m.role === 'auditor') && m.state !== 'killed')) return
@@ -989,7 +1005,8 @@ export class SwarmRuntime {
     this.epochs.delete(member.id)
     this.interrupts.delete(member.id)
     this.settledRuns.delete(member.id)
-    if (isChild(member)) this.ctx.subagents.interrupt(member.id, { kind: 'ancestor', agent: root })
+    // narrator 也有真实子会话：收队/换轮时随轮一起取消。
+    if (hasChildSession(member)) this.ctx.subagents.interrupt(member.id, { kind: 'ancestor', agent: root })
   }
 
   async remove(root, board, name, options = {}) {
@@ -1038,7 +1055,7 @@ export class SwarmRuntime {
     this.clearEmptyRound(board.id)
     this.roundNotes.delete(board.id)
     const update = board.members.filter(m => m.state !== 'killed').map(m => ({ id: m.id,
-      state: delta.phase === 'stopped' && isChild(m) ? 'killed' : 'waiting' }))
+      state: delta.phase === 'stopped' && hasChildSession(m) ? 'killed' : 'waiting' }))
     this.change(root, board.id, { ...delta, update })
     clearTimeout(this.timers.get(board.id))
     this.timers.delete(board.id)

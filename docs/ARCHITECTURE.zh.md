@@ -112,7 +112,7 @@ Client 只通过 `ctx.remote.$mount()` 调 Host，不直接 import Harness Clien
 
 一条 delta 可携带 `open`、`title`、`add`、`update`、`posts`、`phase`。帖号不依赖调用方传入：投影按当前 `posts.length` 顺序编号。`change()` 在同一 JavaScript turn 内完成读取、校验和 append，await 只发生在提交之后。
 
-board 阶段为 `active / complete / stopped`；成员角色为 `coordinator / worker / verifier / monitor`，运行状态为 `waiting / working / paused / killed`。worker 的 `report` 是当前交付帖号，`verdict` 为 `pending / changes / pass`。
+board 阶段为 `active / complete / stopped`；成员角色为 `coordinator / worker / verifier / auditor / monitor / narrator`，运行状态为 `waiting / working / paused / killed`。worker 的 `report` 是当前交付帖号，`verdict` 为 `pending / changes / pass`。
 
 无法解析的本插件记录只会停止对应的活动 board 并追加 notice，不应让整个 Host Session 无法读取，也不能伪造 `pass`。
 
@@ -213,6 +213,8 @@ SwarmRuntime.startConfigured
 
 成员待收消息满足 `post.no > member.cursor` 且 `post.to` 包含成员名；`goal` 不直接投递。未启动 verifier 只有 brief 时不启动，第一次 report 或显式提及时才启动。
 
+解读助理（`narrator`，固定名 `@assistant`）例外：它按「触发帖」合批消费——cursor 之后直到**最后一个触发帖**的全部帖子（含中间普通帖）一次送达；触发帖为 `brief / report / review`、退休通知或显式 `@assistant` 提及。cursor 之后没有触发帖时，即使有普通 post/monitor 也不唤醒（不为闲聊付一次推理）。首轮 cursor=0，所以 goal 会随第一批简报一起进入。
+
 每个 `boardId/memberId` 只有一个 in-flight drain：
 
 1. 先 `sessions.flush(root.session)`，保证公开 outbox 落盘；
@@ -247,6 +249,10 @@ coordinator swarm_finish
 
 旧帖号、非当前 pending report、非指定 verifier 都不能签收。移除 verifier 时创建新身份并转移其 worker；待审 report 会重新发给接替者。
 
+0.9.70 起报告可携带结构化自测证据：`changes`（改动/提交摘要）、`checks`（每条 `{ command, result: pass|fail|not_run, output?, evidenceRef? }`）与 `notRun`（未执行项及原因），字段摊进报告原帖正文并由 UI 证据卡逐条展示；签收必须携带非空 `verification` 数组（`{ claim, method: rerun|inspect, command?, observed, outcome: confirmed|refuted|unverified }`），`pass` 至少需要一条 `confirmed`。两者都挂在 v1 事件外壳内、全部可选，旧板回放照常，证据卡对缺失显示「未记录」而不反推。
+
+解读助理是 0.9.70 的一等只读角色：配置 `narrator`（schema 默认 true，`normalizeConfig` 缺省关闭以保护直接构造 runtime 的旧测试）开启时由 `runtime.open()` 在 openBoard 后自动加入，不经 `plan()/swarm_assign`、不占 `maxWorkersPerRound`、不需要简报/报告/验收，也不进入 `finish()` 的交付统计与空轮判定。它在首次 `startActivation` 时传 `agentPreset: 'whale-assistant'`（cordis.patch.yml 声明的 preset，只挂 persona、不带任何工具插件）；preset 不可用或启动失败时该成员暂停，不回退继承父会话工具。工具层双门：`swarm_board` 之外的全部鲸群工具对它不可见，`ctx.tools.guard` 再拒绝除 `swarm_board` 外的一切工具调用。
+
 ## 6. 命令、工具与 Remote 契约
 
 ### 6.1 七个 Agent 工具
@@ -256,8 +262,8 @@ coordinator swarm_finish
 | `swarm_assign` | coordinator | `workers` 必填，`title` / `verifier_route` 可选；每个 worker 至少需要 `name` 与 `brief`，可另带 `displayName/group/cwd/isolated/route`。一次性发布一批分工，每最多四名 worker 自动配一名 verifier。 |
 | `swarm_board` | coordinator / worker / verifier | 可选 `after`（非负整数帖号）与 `member`（不带 @），按游标和成员读取公开 roster、验收状态与帖子。 |
 | `swarm_post` | 同上 | `text` 必填；可选 `to` 显式指定唤醒对象，空数组只发布不唤醒。 |
-| `swarm_report` | worker | `evidence` 必填；新简报及每次修订后必须传 `brief=<已收到的简报帖号>`。只有旧版留下、已收件且从未修订的唯一首次简报允许省略，以兼容升级中的旧调用。 |
-| `swarm_review` | verifier | `worker`, `report`, `verdict`, `evidence` 均必填；只能由指定 verifier 对当前 pending 报告记录 `changes` 或 `pass`。 |
+| `swarm_report` | worker | `evidence` 必填；新简报及每次修订后必须传 `brief=<已收到的简报帖号>`。可选 `changes/checks/notRun` 携带结构化自测证据。只有旧版留下、已收件且从未修订的唯一首次简报允许省略，以兼容升级中的旧调用。 |
+| `swarm_review` | verifier | `worker`, `report`, `verdict`, `evidence`, `verification`（逐条核验数组）均必填；`residualRisk` 必填且 `pass` 至少一条 `confirmed`。只能由指定 verifier 对当前 pending 报告记录 `changes` 或 `pass`。 |
 | `swarm_manage` | coordinator | `action`, `member` 必填；`revise` 需要完整 `brief`，`model` 需要 `route`，也可 `remove`。换模仅接受等待/暂停且当前无在途请求的 worker/verifier。 |
 | `swarm_finish` | coordinator | `summary` 必填；全部未移除 worker 都有与当前简报、报告和指定 verifier 相符的有效 pass 后才收尾。 |
 

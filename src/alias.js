@@ -1,6 +1,7 @@
 const namePattern = /^[a-z][a-z0-9-]{0,31}$/
 
-const reserved = new Set(['coordinator', 'monitor', 'lead', 'user', 'system', 'all', 'workers', 'verifiers'])
+// assistant 保留给 0.9.70 的只读解读助理（narrator），用户不能拿来当执行者别名。
+const reserved = new Set(['coordinator', 'monitor', 'lead', 'user', 'system', 'all', 'workers', 'verifiers', 'assistant'])
 
 function isValidAlias(value) {
   return typeof value === 'string' && namePattern.test(value) && !reserved.has(value) && !/^verifier(?:-|$)/.test(value)

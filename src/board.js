@@ -15,11 +15,22 @@ const postNo = z.number().int().positive()
 const decision = z.enum(['changes', 'pass'])
 const factSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('brief'), memberId: z.string(), brief: z.string(), reviewer: nameSchema.optional() }),
-  z.object({ type: z.literal('report'), memberId: z.string(), briefNo: postNo, reviewer: nameSchema }),
+  z.object({ type: z.literal('report'), memberId: z.string(), briefNo: postNo, reviewer: nameSchema,
+    // 0.9.70 结构化自测证据：改动摘要、显式命令与实际结果、未执行项。全部可选——
+    // 旧板（以及没有可跑命令的回合）没有这些字段照样回放；UI 对缺失一律显示「未记录」。
+    changes: z.string().optional(),
+    checks: z.array(z.object({ command: z.string(), result: z.enum(['pass', 'fail', 'not_run']),
+      output: z.string().optional(), evidenceRef: z.string().optional() })).optional(),
+    notRun: z.string().optional() }),
     z.object({ type: z.literal('review'), memberId: z.string(), workerName: nameSchema, reviewerId: z.string(),
       briefNo: postNo, reportNo: postNo, verdict: decision, evidence: z.string(),
       // 旧板的 review 没有这一栏（可选），但新签收必须有；门禁在 finish() 里拦。
-      residualRisk: z.string().optional() }),
+      residualRisk: z.string().optional(),
+      // 0.9.70 逐条独立核验记录：主张、核验方式（重跑/检查）、命令、观察结果与结论。
+      // 旧板没有（可选），新 review() 必须传非空数组。
+      verification: z.array(z.object({ claim: z.string(), method: z.enum(['rerun', 'inspect']),
+        command: z.string().optional(), observed: z.string(),
+        outcome: z.enum(['confirmed', 'refuted', 'unverified']) })).optional() }),
   z.object({ type: z.literal('retire'), memberId: z.string(), workers: z.array(z.string()), nextReviewer: nameSchema.optional(),
     // 被显式作废的悬空报告编号：退员时若还有未签收的报告，要么先签，要么显式作废并记在这里。
     voidedReport: postNo.optional() }),
@@ -34,7 +45,10 @@ const factSchema = z.discriminatedUnion('type', [
     rewriteReason: z.string().optional() }),
 ])
 const memberSchema = z.object({
-  id: z.string(), name: nameSchema, role: z.enum(['coordinator', 'worker', 'verifier', 'auditor', 'monitor']),
+  id: z.string(), name: nameSchema,
+  // narrator（解读助理）是 0.9.70 的一等只读角色：只看板、只在自己对话里向用户转述，
+  // 不参与派工/报告/验收/统计。运行时按配置自动加入，不经 plan()/swarm_assign。
+  role: z.enum(['coordinator', 'worker', 'verifier', 'auditor', 'monitor', 'narrator']),
   brief: z.string(), group: z.string().optional(), reviewer: z.string().optional(),
   briefNo: postNo.optional(),
   // 显示名（可中文）只是 UI 标签，不参与 @提及/唤醒/验收匹配。它必须出现在 schema 里：
@@ -169,6 +183,19 @@ export function openBoard(root, objective) {
   }
 }
 
+/**
+ * The read-only interpreter member the runtime adds to a round when `narrator` is enabled.
+ *
+ * Fixed name `assistant` (reserved in alias.js so no worker can take it), no reviewer, no brief
+ * numbering, no report/verifier duties. It exists so the user always has a subagent conversation
+ * that explains the board in plain language; everything else excludes role `narrator`.
+ */
+export function narratorMember() {
+  return member('assistant', 'narrator',
+    '只读解读助理：读取共享讨论板，把进展、证据与验收结论用平实中文向用户解释。不执行任务、不发帖、不验收。',
+    { displayName: '解读助理' })
+}
+
 export function nonblank(value, field) {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${field} requires text.`)
   return value.trim()
@@ -280,6 +307,12 @@ export function plan(board, args, defaultRoute, defaultOrigin = 'inherited') {
       + `the worker's test output only when it names the same base/head; once the snapshot moves that evidence is void. `
       + `Cover what crosses pieces: when the change touches a shared module or something its callers depend on, check the `
       + `seam itself — all modules can be green individually and still fail where they meet. `
+      // 0.9.70：验收必须逐条记录独立核验（claim/method/command/observed/outcome），
+      // 「通过」至少要有一条已证实的主张——没有这一栏，验收就只是一句复述。
+      + `Record what you actually verified: every swarm_review carries a verification array with one entry per `
+      + `claim you checked — claim, method (rerun or inspect), the exact command when you reran it, what you `
+      + `observed, and outcome (confirmed, refuted or unverified); a pass needs at least one confirmed entry, `
+      + `and confirmed means you saw it yourself, not that the report said so. `
       + `Send one swarm_review per report: pass with a one-line reason plus the residual risk you did not cover, or `
       + `changes with file:line, observed behaviour and expected behaviour. If the coordinator later asks for one cross-module smoke on the merged commit, it is a declared post-merge check: run it on the commit you are given and report that commit on the board — never a changes review of a worker whose own checks passed. In a shared directory the merged line is the working tree after the coordinator commits it; name that commit.${acceptanceText}`,
       verifierFields) : null
@@ -457,7 +490,50 @@ export function retire(board, m, options = {}) {
   return delta
 }
 
-export function report(board, worker, evidence, briefNo) {
+// 0.9.70：报告的正文里直接摊开结构化自测证据（命令 + 结果 + 输出/证据位置），
+// 让「测了什么、凭啥过」在讨论板原文上就能看见——不只是塞进 fact 给 UI 画卡片。
+// 渲染规则与 fact 的字段一一对应：卡片读 fact，正文读这段文本，两处不重复解释。
+function reportEvidenceText(details = {}) {
+  const lines = []
+  if (details.changes !== undefined) lines.push('Changes: ' + details.changes)
+  if (Array.isArray(details.checks) && details.checks.length) {
+    lines.push('Checks:')
+    for (const check of details.checks) {
+      const where = [check.output, check.evidenceRef].filter(Boolean).join(' · ')
+      lines.push(`- [${check.result}] ${check.command}${where ? ' -> ' + where : ''}`)
+    }
+  }
+  if (details.notRun !== undefined) lines.push('Not run: ' + details.notRun)
+  return lines.length ? '\n' + lines.join('\n') : ''
+}
+
+/** Validate and normalize the structured self-check fields of a report. */
+function normalizeReportEvidence(details = {}) {
+  const out = {}
+  if (details.changes !== undefined) out.changes = nonblank(details.changes, 'changes')
+  if (details.notRun !== undefined) out.notRun = nonblank(details.notRun, 'notRun')
+  if (details.checks !== undefined) {
+    if (!Array.isArray(details.checks) || !details.checks.length) {
+      throw new Error('checks must list at least one { command, result } entry.')
+    }
+    out.checks = details.checks.map((check, index) => {
+      if (check === null || typeof check !== 'object') {
+        throw new Error(`checks[${index}] must be an object with command and result.`)
+      }
+      const entry = { command: nonblank(check.command, `checks[${index}].command`) }
+      if (!['pass', 'fail', 'not_run'].includes(check.result)) {
+        throw new Error(`checks[${index}].result must be pass, fail or not_run.`)
+      }
+      entry.result = check.result
+      if (check.output !== undefined) entry.output = nonblank(check.output, `checks[${index}].output`)
+      if (check.evidenceRef !== undefined) entry.evidenceRef = nonblank(check.evidenceRef, `checks[${index}].evidenceRef`)
+      return entry
+    })
+  }
+  return out
+}
+
+export function report(board, worker, evidence, briefNo, details = {}) {
   worker = board.members.find(person => person.id === worker.id)
   if (!['worker', 'auditor'].includes(worker?.role) || worker.state === 'killed') throw new Error('Only an assigned worker can submit work.')
   if (worker.isolated && !worker.checkout) throw new Error('Create the assigned worktree before reporting.')
@@ -484,11 +560,13 @@ export function report(board, worker, evidence, briefNo) {
   if (worker.cursor < briefNo) {
     throw new Error(`Submitted numbered brief #${briefNo} is current, but cursor #${worker.cursor} has not received it. End this turn to receive the latest brief #${currentBrief}, complete it, then resubmit with brief: ${currentBrief}.`)
   }
-  let text = nonblank(evidence, 'evidence')
+  // 先校验结构字段再写板：一条非法的 checks 数组不能只把错误吞进 free text。
+  const structured = normalizeReportEvidence(details)
+  let text = nonblank(evidence, 'evidence') + reportEvidenceText(structured)
   if (worker.checkout) text += '\nCheckout: ' + worker.checkout.path + '\nBranch: ' + worker.checkout.branch + '\nBase: ' + worker.checkout.baseCommit
   return { update: [{ id: worker.id, report: board.posts.length + 1, verdict: 'pending' }],
     posts: [{ ...note(worker.name, [worker.reviewer], 'report', text),
-      fact: { type: 'report', memberId: worker.id, briefNo, reviewer: worker.reviewer } }] }
+      fact: { type: 'report', memberId: worker.id, briefNo, reviewer: worker.reviewer, ...structured } }] }
 }
 
 export function review(board, verifier, args) {
@@ -515,11 +593,38 @@ export function review(board, verifier, args) {
   // 验收就退化成盖章——Astra 的 80/20 就是要把这件事从「提示词希望」变成「结构上做不到」。
   const residualRisk = nonblank(args.residualRisk, 'residualRisk')
   if (residualRisk.length < 8) throw new Error('Name the residual risk you did not cover, in at least 8 characters.')
+  // 0.9.70：签收必须逐条记录独立核验——claim/method/command/observed/outcome。
+  // 「通过」还至少要有一条 outcome === 'confirmed' 的核验；否则 pass 仍然是盖章。
+  if (!Array.isArray(args.verification) || !args.verification.length) {
+    throw new Error('Record your verification entries: one array item per claim you checked (claim, method, observed, outcome).')
+  }
+  const verification = args.verification.map((entry, index) => {
+    if (entry === null || typeof entry !== 'object') {
+      throw new Error(`verification[${index}] must be an object with claim, method, observed and outcome.`)
+    }
+    const item = { claim: nonblank(entry.claim, `verification[${index}].claim`) }
+    if (!['rerun', 'inspect'].includes(entry.method)) {
+      throw new Error(`verification[${index}].method must be rerun or inspect.`)
+    }
+    item.method = entry.method
+    if (entry.command !== undefined) item.command = nonblank(entry.command, `verification[${index}].command`)
+    item.observed = nonblank(entry.observed, `verification[${index}].observed`)
+    if (!['confirmed', 'refuted', 'unverified'].includes(entry.outcome)) {
+      throw new Error(`verification[${index}].outcome must be confirmed, refuted or unverified.`)
+    }
+    item.outcome = entry.outcome
+    return item
+  })
+  if (args.verdict === 'pass' && !verification.some(entry => entry.outcome === 'confirmed')) {
+    throw new Error('A pass verdict needs at least one verification entry with outcome confirmed.')
+  }
+  const verificationText = '\nVerification:\n' + verification.map(entry =>
+    `- [${entry.outcome}/${entry.method}] ${entry.claim} -> ${entry.observed}${entry.command ? ` (command: ${entry.command})` : ''}`).join('\n')
   return { update: [{ id: worker.id, verdict: args.verdict }],
     posts: [{ ...note(verifier.name, to, 'review',
-      `@${worker.name} #${worker.report} [${args.verdict}] ${evidence}\nResidual risk: ${residualRisk}`),
+      `@${worker.name} #${worker.report} [${args.verdict}] ${evidence}${verificationText}\nResidual risk: ${residualRisk}`),
       fact: { type: 'review', memberId: worker.id, workerName: worker.name, reviewerId: verifier.id,
-        briefNo: current.briefNo, reportNo: worker.report, verdict: args.verdict, evidence, residualRisk } }] }
+        briefNo: current.briefNo, reportNo: worker.report, verdict: args.verdict, evidence, residualRisk, verification } }] }
 }
 
 export function finish(board, summary, seam = null) {

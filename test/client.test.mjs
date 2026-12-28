@@ -31,7 +31,7 @@ vm.runInContext(`${source.slice(start + startMarker.length, end)}\nglobalThis.pu
   hexRadii, buildHoneycomb, buildMentionEdges, hexAvatarLayout,
   memberLabel, memberIdentity, memberTitle, collectDisplayNames, fillDisplayNames, withWorkerRole, objectiveTailOf,
   worklineFor, worklineTitleLines, boardStats, timelineTreeFacts, runningDockState, readSessionProjection,
-  pendingForMember, memberBlockInfo, currentRecovery, recoveryTicket, indexHistory, currentPass, deliveryFacts, deliveryChain, deliverySummary, handoffItems,
+  pendingForMember, memberBlockInfo, currentRecovery, recoveryTicket, indexHistory, currentPass, deliveryFacts, deliveryChain, deliverySummary, handoffItems, evidenceOf,
 }`, context, { filename: 'client-pure.js' })
 const pure = context.pureApi
 
@@ -1251,13 +1251,16 @@ test('zh/en dictionaries have parity and cover literal and dynamic UI keys', () 
   const literalKeys = [...source.matchAll(/\bt\(`([^`$]+)`/g)].map(match => match[1])
   const dynamicKeys = []
   const groups = {
-    role: ['coordinator', 'worker', 'verifier', 'monitor'],
+    role: ['coordinator', 'worker', 'verifier', 'auditor', 'monitor', 'narrator'],
     member: ['waiting', 'working', 'paused', 'killed'],
     verdict: ['pending', 'changes', 'pass'],
     kind: ['goal', 'brief', 'post', 'report', 'review', 'monitor', 'notice', 'finish'],
     phase: ['active', 'complete', 'stopped'],
     stats: ['members', 'workers', 'working', 'pending', 'passed', 'posts'],
     'composer.placeholder': ['public', 'direct'],
+    'evidence.result': ['pass', 'fail', 'not_run'],
+    'evidence.method': ['rerun', 'inspect'],
+    'evidence.outcome': ['confirmed', 'refuted', 'unverified'],
     validation: ['required', 'quietMs', 'maxWorkersPerRound', 'blockedModel', 'duplicateRule', 'duplicateRuleId', 'alias', 'tooLong', 'tooMany',
       'tooManyWorkers', 'tooManyBytes', 'keywords', 'workers', 'duplicateWorker', 'duplicateWorkerGlobal', 'groupCollision', 'malformed'],
     'sidebar.open': ['overview', 'messages'],
@@ -1275,8 +1278,8 @@ function createSessionHarness(remote = async () => { throw new Error('unused') }
   const componentEnd = source.indexOf('\nfunction apply(', componentStart)
   assert.ok(componentStart >= 0 && componentEnd > componentStart)
   const snippet = source.slice(componentStart, componentEnd).replace(
-    'return { SettingsPage, SessionPage, LivePanel, RunningSubagentsDock, CommandView, ModeRow, SidebarAction, SidebarMenuAction, TimelineOverview }',
-    'return { SettingsPage, SessionPage, LivePanel, RunningSubagentsDock, CommandView, ModeRow, StartBoard, Composer, MemberCard, LegacyBoard, HoneycombNode, DiscussionAvatar, Avatar, Tabs, SidebarAction, SidebarMenuAction, TimelineOverview }',
+    'return { SettingsPage, SessionPage, LivePanel, RunningSubagentsDock, CommandView, ModeRow, SidebarAction, SidebarMenuAction, TimelineOverview, EvidenceCards, AssistantCard }',
+    'return { SettingsPage, SessionPage, LivePanel, RunningSubagentsDock, CommandView, ModeRow, StartBoard, Composer, MemberCard, LegacyBoard, HoneycombNode, DiscussionAvatar, Avatar, Tabs, SidebarAction, SidebarMenuAction, TimelineOverview, EvidenceCards, AssistantCard }',
   )
   let hooks = [], cursor = 0, pendingEffects = []
   const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((value, index) => !Object.is(value, b[index]))
@@ -1775,8 +1778,8 @@ test('structural avatars stay special and route-less members inherit the coordin
   assert.ok(source.includes('const seed = coordinator ? 0 : name'), 'Avatar must pass the raw name so model mapping runs')
   assert.ok(source.includes('h(Avatar, { name: role?.label || worker.name, role: \`worker\`, small: true, model: worker.model })'),
     'settings worker rows preview the avatar of the selected model')
-  assert.equal((source.match(/\.\.\.avatarModelProps\(/g) || []).length, 3,
-    'graph nodes, discussion avatars and running dock must share the effective model resolver')
+  assert.equal((source.match(/\.\.\.avatarModelProps\(/g) || []).length, 4,
+    'graph nodes, discussion avatars, evidence cards and running dock must share the effective model resolver')
   assert.equal((source.match(/\.\.\.modelProps \}/g) || []).length, 2,
     'both discussion branches must pass the resolved model and inheritance marker')
 
@@ -1960,7 +1963,7 @@ function createSettingsHarness(remoteCall) {
   const componentStart = source.indexOf('function createComponents(')
   const componentEnd = source.indexOf('\nfunction apply(', componentStart)
   const snippet = source.slice(componentStart, componentEnd).replace(
-    'return { SettingsPage, SessionPage, LivePanel, RunningSubagentsDock, CommandView, ModeRow, SidebarAction, SidebarMenuAction, TimelineOverview }',
+    'return { SettingsPage, SessionPage, LivePanel, RunningSubagentsDock, CommandView, ModeRow, SidebarAction, SidebarMenuAction, TimelineOverview, EvidenceCards, AssistantCard }',
     'return { SettingsPage, SessionPage, LivePanel, RunningSubagentsDock, CommandView, ModeRow, TaskTypePicker, TemplatePicker, Field, RouteSelect }',
   )
   let hooks = [], cursor = 0, pendingEffects = [], tree, language = 'zh'
@@ -2792,4 +2795,186 @@ test('会话面板与子代理 footer 只画一行鲸群状态，点击开右栏
   assert.equal(inert.props.disabled, true)
   assert.equal(ui.render(ui.components.LivePanel, { useProjection: () => undefined }, true), null,
     'no board means no placeholder at all')
+})
+
+// ---- 0.9.70 阶段 1/2：验收证据卡、解读助理入口与只读角色 ----
+
+function evidenceBoardFixture() {
+  const base = boardFixture()
+  return {
+    ...base,
+    members: [
+      base.members[0], base.members[1],
+      { id: 'm3', name: 'frontend', role: 'worker', state: 'waiting', report: 3, verdict: 'pass', reviewer: 'verifier-frontend',
+        briefNo: 2, brief: 'Implement Frontend', started: true,
+        acceptance: [{ command: 'node N:/pi-tmp/measure.mjs', expect: 'gap: 17' }] },
+      base.members[3],
+      { id: 'm9', name: 'release-check', role: 'auditor', state: 'waiting', report: 6, verdict: 'pending', reviewer: 'coordinator',
+        briefNo: 5, brief: 'Check the release candidate', started: true },
+      { id: 'm10', name: 'assistant', role: 'narrator', state: 'waiting', started: true, displayName: '解读助理' },
+    ],
+    posts: [
+      base.posts[0],
+      { no: 2, at: '2026-12-08T00:00:01Z', from: 'coordinator', to: ['frontend'], kind: 'brief', text: 'Implement Frontend',
+        fact: { type: 'brief', memberId: 'm3', brief: 'Implement Frontend', reviewer: 'verifier-frontend' } },
+      { no: 3, at: '2026-12-08T00:00:02Z', from: 'frontend', to: ['verifier-frontend'], kind: 'report',
+        text: 'UI delivered\nChanges: src/ui.js, test/ui.test.js\nChecks:\n- [pass] node N:/pi-tmp/measure.mjs -> gap: 17\n- [fail] node seam.mjs -> #9\nNot run: e2e needs a browser',
+        fact: { type: 'report', memberId: 'm3', briefNo: 2, reviewer: 'verifier-frontend',
+          changes: 'src/ui.js, test/ui.test.js',
+          checks: [
+            { command: 'node N:/pi-tmp/measure.mjs', result: 'pass', output: 'gap: 17' },
+            { command: 'node seam.mjs', result: 'fail', evidenceRef: '#9' },
+            { command: 'npm run e2e', result: 'not_run' },
+          ],
+          notRun: 'e2e needs a browser' } },
+      { no: 4, at: '2026-12-08T00:00:03Z', from: 'verifier-frontend', to: ['coordinator'], kind: 'review',
+        text: '@frontend #3 [pass] Read the diff.\nVerification:\n- [confirmed/rerun] gap: 17 -> gap: 17 (command: node N:/pi-tmp/measure.mjs)\nResidual risk: The mobile layout was not re-rendered.',
+        fact: { type: 'review', memberId: 'm3', workerName: 'frontend', reviewerId: 'm4', briefNo: 2, reportNo: 3,
+          verdict: 'pass', evidence: 'Read the diff.', residualRisk: 'The mobile layout was not re-rendered.',
+          verification: [
+            { claim: 'gap: 17', method: 'rerun', command: 'node N:/pi-tmp/measure.mjs', observed: 'gap: 17', outcome: 'confirmed' },
+            { claim: 'No assertion was weakened', method: 'inspect', observed: 'Diff contains no test deletions.', outcome: 'unverified' },
+          ] } },
+      { no: 5, at: '2026-12-08T00:00:04Z', from: 'coordinator', to: ['release-check'], kind: 'brief', text: 'Check the release candidate',
+        fact: { type: 'brief', memberId: 'm9', brief: 'Check the release candidate', reviewer: 'coordinator' } },
+      { no: 6, at: '2026-12-08T00:00:05Z', from: 'release-check', to: ['coordinator'], kind: 'report', text: 'Checked commit abc: no findings.',
+        fact: { type: 'report', memberId: 'm9', briefNo: 5, reviewer: 'coordinator' } },
+    ],
+  }
+}
+
+const flattenText = node => {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(flattenText).join('')
+  return flattenText(node.props?.children)
+}
+
+test('evidenceOf is deterministic: structured facts come back verbatim, old boards come back empty', () => {
+  const board = evidenceBoardFixture()
+  const worker = board.members.find(member => member.name === 'frontend')
+  const evidence = pure.evidenceOf(worker, board)
+  assert.equal(evidence.changes, 'src/ui.js, test/ui.test.js')
+  assert.deepEqual(evidence.checks.map(check => [check.command, check.result]), [
+    ['node N:/pi-tmp/measure.mjs', 'pass'], ['node seam.mjs', 'fail'], ['npm run e2e', 'not_run'],
+  ])
+  assert.equal(evidence.notRun, 'e2e needs a browser')
+  assert.equal(evidence.verification.length, 2)
+  assert.equal(evidence.verification[0].outcome, 'confirmed')
+  assert.equal(evidence.residualRisk, 'The mobile layout was not re-rendered.')
+  assert.deepEqual(evidence.acceptance, [{ command: 'node N:/pi-tmp/measure.mjs', expect: 'gap: 17' }])
+  // 审计员：报告无结构字段 → 空；没有 review → verification 空
+  const auditor = board.members.find(member => member.name === 'release-check')
+  const audited = pure.evidenceOf(auditor, board)
+  assert.equal(audited.checks.length, 0)
+  assert.equal(audited.verification.length, 0)
+  assert.equal(audited.residualRisk, '')
+  // 旧板（boardFixture 没有 fact）：全部为空，绝不编造
+  const legacy = boardFixture()
+  const legacyEvidence = pure.evidenceOf(legacy.members.find(member => member.name === 'frontend'), legacy)
+  assert.equal(legacyEvidence.changes, '')
+  assert.equal(legacyEvidence.checks.length, 0)
+  assert.equal(legacyEvidence.verification.length, 0)
+  assert.equal(legacyEvidence.residualRisk, '')
+})
+
+test('EvidenceCards render structured commands, result badges and honest empty slots', () => {
+  const ui = createSessionHarness()
+  const board = evidenceBoardFixture()
+  const opened = []
+  const tree = ui.render(ui.components.EvidenceCards, { board, onOpenPost: no => opened.push(no) }, true)
+  const cards = ui.findAll(tree, node => node.props?.className === 'agy-evidence-card')
+  assert.equal(cards.length, 2, 'one card per live worker/auditor; the narrator and verifier get none')
+  const text = flattenText(tree)
+  // 命令、结果徽标、输出/证据位置都来自板上记录
+  assert.ok(text.includes('node N:/pi-tmp/measure.mjs'))
+  assert.ok(text.includes('gap: 17'))
+  assert.ok(text.includes('#9'))
+  assert.ok(text.includes('e2e needs a browser'))
+  assert.ok(text.includes('The mobile layout was not re-rendered.'))
+  // 结果徽标是 Badge 组件（函数组件在桩 React 下不执行），用文本断言等价覆盖。
+  assert.ok(text.includes('evidence.result.pass'))
+  assert.ok(text.includes('evidence.result.fail'))
+  assert.ok(text.includes('evidence.result.not_run'))
+  assert.ok(text.includes('evidence.outcome.confirmed'))
+  assert.ok(text.includes('evidence.method.rerun'))
+  // 空项如实显示「未记录」：审计员的报告没有结构化自测
+  assert.ok(text.includes('evidence.checks.none'))
+  assert.ok(text.includes('evidence.verification.auditor'))
+  // 帖号链接可点
+  const links = ui.findAll(tree, node => node.type === 'button' && node.props?.className === 'agy-link')
+  links.find(node => flattenText(node) === '#3').props.onClick()
+  assert.deepEqual(opened, [3])
+
+  // 旧板：所有空项都是「未记录」，没有任何命令被推断出来
+  const legacyTree = ui.render(ui.components.EvidenceCards, { board: boardFixture(), onOpenPost: () => {} }, true)
+  const legacyText = flattenText(legacyTree)
+  assert.ok(legacyText.includes('evidence.checks.none'))
+  assert.ok(legacyText.includes('evidence.verification.none'))
+  assert.ok(legacyText.includes('evidence.residualRisk.none'))
+  assert.ok(legacyText.includes('evidence.acceptance.none'))
+  assert.doesNotMatch(legacyText, /npm|node /, '旧板绝不能出现任何被反推出来的命令')
+})
+
+test('SessionPage mounts evidence cards on overview and board, and the assistant entry opens its session', () => {
+  const opened = []
+  const ui = createSessionHarness(async () => { throw new Error('unused') }, null, { setTimeout, clearTimeout },
+    (...args) => opened.push(args))
+  const board = evidenceBoardFixture()
+  const useProjection = key => key === 'agySwarm' ? board : undefined
+  let tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection }, true)
+  assert.equal(ui.findAll(tree, node => node.type === ui.components.EvidenceCards).length, 1, 'overview renders evidence cards')
+  const assistantCard = ui.findAll(tree, node => node.type === ui.components.AssistantCard)[0]
+  assert.ok(assistantCard, 'overview renders the assistant card when a narrator exists')
+  // 桩 React 不执行函数组件：用取到的 props 单独渲染 AssistantCard 的内容。
+  const assistantTree = ui.render(ui.components.AssistantCard, assistantCard.props, true)
+  const assistantText = flattenText(assistantTree)
+  assert.ok(assistantText.includes('assistant.title'))
+  const openButton = ui.findAll(assistantTree, node => typeof node.props?.onClick === 'function'
+    && flattenText(node).includes('assistant.open'))[0]
+  assert.ok(openButton, 'the open button exists')
+  openButton.props.onClick()
+  assert.equal(opened[0][0].childSessionId, 'm10', 'it opens the narrator subagent session')
+
+  // 切到讨论板：证据卡同样在，发帖框只在 active 轮出现
+  ui.findAll(tree, node => node.props?.className === 'agy-session-toolbar')[0].props.children[0].props.onChange('messages')
+  tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection })
+  assert.equal(ui.findAll(tree, node => node.type === ui.components.EvidenceCards).length, 1, 'the board tab renders evidence cards')
+  // 没有 narrator 的板不渲染助理卡
+  const plain = boardFixture()
+  tree = ui.render(ui.components.SessionPage, { sessionId: 'session-B', useProjection: key => key === 'agySwarm' ? plain : undefined }, true)
+  const plainElement = ui.findAll(tree, node => node.type === ui.components.AssistantCard)[0]
+  assert.ok(plainElement, 'the slot is mounted for every board')
+  assert.equal(ui.render(ui.components.AssistantCard, plainElement.props, true), null,
+    'a board without a narrator renders no assistant card content')
+})
+
+test('boardStats and the settings narrator switch keep the narrator out of delivery accounting', async () => {
+  const board = evidenceBoardFixture()
+  const stats = pure.boardStats(board)
+  assert.equal(stats.members, 5, 'coordinator, monitor, worker, verifier, auditor — the narrator is not counted')
+  assert.equal(stats.workers, 2)
+  // 打开 narrator 开关后的配置走 cleanConfig（保存载荷）带 narrator
+  assert.equal(pure.normalizeConfig({}).narrator, true, 'the client form defaults the switch to on')
+  assert.equal(pure.normalizeConfig({ narrator: false }).narrator, false)
+  assert.equal(pure.cleanConfig({ narrator: false }).narrator, false)
+  assert.equal(pure.cleanConfig({}).narrator, true)
+
+  // 设置页渲染：开关在「全局开关」区，可切换并写入 draft
+  const remote = async name => {
+    if (name === 'config') return { config: { autoAssign: true, narrator: false, quietMs: 30000, rules: [] } }
+    if (name === 'options') return configurationOptions()
+    throw new Error('unexpected endpoint ' + name)
+  }
+  const ui = createSettingsHarness(remote)
+  ui.render(); await ui.flush()
+  const switchOf = label => ui.findAll(ui.tree, node => node.props?.label === label)[0]
+  assert.ok(switchOf('settings.autoAssign'), 'the autoAssign switch stays')
+  const narratorSwitch = switchOf('settings.narrator')
+  assert.ok(narratorSwitch, 'the narrator switch is rendered')
+  assert.equal(narratorSwitch.props.checked, false, 'the narrator switch reflects the loaded config')
+  narratorSwitch.props.onChange(true)
+  await ui.flush()
+  assert.equal(ui.findAll(ui.tree, node => node.props?.label === 'settings.narrator')[0].props.checked, true,
+    'toggling the switch updates the draft')
 })
