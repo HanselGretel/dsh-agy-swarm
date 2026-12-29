@@ -2,6 +2,14 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 1.0.2 · 2026-12-29 · 正式版
+
+**修复 PTC preset 下协调者空板守卫把 `run_code` 也拒绝导致的死锁：协调者现在能经 `run_code` 调用 `swarm_assign` 创建首位 worker，内层具体工作工具仍被同一守卫拒绝。**
+
+- **根因与宿主语义**：PTC preset 的模型请求只声明 `run_code` 一个直接工具（`dsh-tool-registry-ptc` 的 `mountRoot()` 只暴露程序入口），`swarm_assign`/`swarm_board` 等只作为 `tools.*` 绑定在程序内调用。宿主 `ptc.ts` 为每个嵌套绑定调用构造 `input.name = 被调用的真实工具名`，并经自身的 `ToolExecutionPipeline.prepare()` 运行 `tools/pre-execute`、审批与 `ctx.tools.guard`（README.zh.md 亦写明「嵌套调用保留正常审批、guard…」）。1.0.1 的协调者守卫只放行 `swarm_*`/`timeline_*` 与少量元工具，空板时 `exec.name === 'run_code'` 被直接拒绝，代码根本不执行，`tools.swarm_assign` 永远到不了；一次真实诊断会话里 18 次 `run_code` 调用全部返回同一条 “There are no retained workers…” 错误。
+- **修复**：`src/tools.js` 新增 `programEntryOnly(agent)`：仅当 `ctx.tools.getAll(agent)` 返回的直接工具目录恰好只有 `run_code` 一项（即 PTC 程序入口）时，空板协调者才放行外层 `run_code`；内层 `swarm_*`/`timeline_*`/meta 继续由原白名单放行，内层 read/grep/glob/web_search/web_fetch/bash/pwsh/niubash/write/edit/apply_patch/cua_run_code/enter_worktree 仍被拒并返回先 `swarm_assign` 的指引。有 worker 后旧契约不变（write/edit/apply_patch 仍拒，read/shell 可落地）；原生 root、混合目录、空目录、其他程序工具、目录查询抛错均 fail closed，继续拒绝 `run_code`；worker/verifier/auditor/narrator 行为不变。残余风险：`run_code` 本身仍能执行 JS 计算（PTC Node 运行时默认 `disableNodeApi: false`，文件/进程边界由宿主 sandbox 负责），因此只对「直接目录仅 `run_code`」的协调者放行，不向普通协调者开放；宿主内层工具调用仍逐个过 guard。
+- **测试与文档**：`test/tool-visibility.test.js` 把原空板断言标注为 native root，并新增 PTC 空板回归：外层 `run_code` 放行、`ctx.tools.getAll(agent)` 被实际查询、内层 `swarm_assign`/`swarm_board`/`swarm_post`/`timeline_*`/meta 放行、内层具体工作工具全部被拒、内层 `swarm_assign` 真正执行创建 `@onboard`、派工后旧契约不变、worker/narrator 不变；另新增非 PTC、混合目录、空目录、其他程序工具、目录查询抛错、killed worker 的 fail-closed 回归。README、TESTING.md、docs/ARCHITECTURE.zh.md 同步说明 PTC 例外与宿主语义；package.json / package-lock.json 升到 1.0.2。
+
 ## 1.0.1 · 2026-12-29 · 正式版
 
 **鲸群讨论板／成员页的子智能体头像改在右侧栏打开，不再替换当前主会话；@system 通知头像改用鲸群插件自己的小鲸鱼标志。**

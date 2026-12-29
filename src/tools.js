@@ -329,6 +329,19 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
     'get_goal', 'update_goal', 'create_goal'])
   const directFileTools = new Set(['write', 'edit', 'apply_patch'])
   const coordinatorToolAllowed = name => coordinatorMetaTools.has(name) || name.startsWith('swarm_') || name.startsWith('timeline_')
+  // PTC preset 的根注册表只把 run_code 直接暴露给模型，swarm_* / timeline_* 以及具体工作工具都只能
+  // 作为程序绑定在 run_code 内调用。宿主对每个嵌套调用仍以真实工具名重跑 tools/pre-execute、审批与
+  // ctx.tools.guard（见 @deepseek-ai/dsh-tool-registry-ptc 的 ptc.ts 与 README），所以空板协调者只需
+  // 放行外层 run_code：内层 read/write/bash/web_search 等仍会在下面的空板白名单里被拒绝，swarm_assign
+  // 才能创建首个 worker。只有“直接工具目录里仅有 run_code”的会话（即 PTC 程序入口）放行；原生 root
+  // 或混合目录里的 run_code 仍拒绝，不把 run_code 的任意 JS 执行能力误开给普通协调者。
+  const programEntryOnly = agent => {
+    if (!agent) return false
+    try {
+      const entries = ctx.tools.getAll?.(agent)
+      return Array.isArray(entries) && entries.length === 1 && entries[0]?.name === 'run_code'
+    } catch { return false }
+  }
   ctx.tools.guard(exec => {
     const f = rt.locate(exec.agent)
     if (f?.board.phase !== 'active' || f.member.state === 'killed') return
@@ -344,7 +357,8 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
     if (f.member.role === 'coordinator') {
       const retained = (Array.isArray(f.board.members) ? f.board.members : [])
         .some(member => ['worker', 'auditor'].includes(member.role) && member.state !== 'killed')
-      if (!retained && !coordinatorToolAllowed(exec.name)) {
+      const programEntry = exec.name === 'run_code' && programEntryOnly(exec.agent)
+      if (!retained && !coordinatorToolAllowed(exec.name) && !programEntry) {
         return 'There are no retained workers on this board yet. Whale Pod mode requires every request — even a simple question or a small task — to be handled by a worker: call swarm_assign now to staff worker(s) for this request. Do not answer it yourself, and do not read files, search, write code, edit files, run commands or run tests yourself.'
       }
       if (directFileTools.has(exec.name)) {

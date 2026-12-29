@@ -81,7 +81,7 @@ dsh --profile swarm-acceptance
 3. 确认同一目标只创建一轮，worker 的 `swarm_report` 使用参数 `brief` 引用各自实际收到的简报帖号；verifier 亲自核对产物后用当前报告号提交 `swarm_review`。全部当前报告通过后协调者才能 `swarm_finish`。保留报告、评审和收尾帖号作为证据。
 4. 本轮仍在运行时再发一条普通消息（也可以是「继续」或一个问句），不得重复开班，由同一协调者在现有上下文处理。另开根会话发送不含任何规则关键词的普通任务或简单提问：可以先只有 coordinator + monitor，但 roundNote 必须明确要求立即用 `swarm_assign` 派至少一个 worker，首个协调者请求必须实际派工，不能把“空队已开班”写成“自动创建 worker 成功”。
 5. 在上一轮已结束后，用同一条开启开关的会话分别发「继续」「好的」「今天这个 API 为什么报错？」/含规则关键词的问句：无活跃轮次时应各开新一轮；问句命中规则时同样只贴候选名单、不因是问句被降级；短确认与问句都不再被跳过。`autoAssign: false` 时即使命中规则也不建 worker，只开空板并在 roundNote 强制要求 `swarm_assign`。
-6. 观察协调者守卫：本轮尚无 retained worker/auditor 时，协调者调用 read/grep/glob/web_search/bash/pwsh/niubash/write/edit/apply_patch/subagent 等工具必须被拒绝并返回「先 swarm_assign 派 worker」的指引，只允许 `swarm_*`/`timeline_*`、ask_user_question、present、list_subagent_models、list_agents 与 goal 工具；已有 worker 后 `write`/`edit`/`apply_patch` 仍拒，`read`/shell 放行以保留落地，worker/verifier/auditor/narrator 的既有守卫行为不变。
+6. 观察协调者守卫：本轮尚无 retained worker/auditor 时，协调者调用 read/grep/glob/web_search/bash/pwsh/niubash/write/edit/apply_patch/subagent 等工具必须被拒绝并返回「先 swarm_assign 派 worker」的指引，只允许 `swarm_*`/`timeline_*`、ask_user_question、present、list_subagent_models、list_agents 与 goal 工具；已有 worker 后 `write`/`edit`/`apply_patch` 仍拒，`read`/shell 放行以保留落地，worker/verifier/auditor/narrator 的既有守卫行为不变。PTC preset 下模型唯一可直接调用的是 `run_code`（`swarm_assign` 等是程序内 `tools.*` 绑定）：空板协调者的外层 `run_code` 必须被放行并能执行内层 `tools.swarm_assign` 创建首位 worker；同一程序内直接调用 `tools.read`/`tools.write`/`tools.bash`/`tools.pwsh`/`tools.web_search` 等具体工作工具仍必须被守卫拒绝（宿主嵌套调用以真实工具名过 guard），原生 root、混合工具目录或工具目录查询失败时 `run_code` 仍被拒绝。
 7. 记录命中的规则名、实际包版本和首个模型请求证据。若自动启动失败，应只有 Host warning，原对话继续；不得把 warning、仅有 goal 帖或只有 roster 当成真实模型闭环通过。
 
 ### `/swarm` 手动命令对照
