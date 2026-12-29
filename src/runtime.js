@@ -40,11 +40,12 @@ export function bareNotice(workers) {
 }
 
 /**
- * 规则命中后的候选名单文本（自动路径只提案，不自动建队）。
+ * 规则命中后的候选名单文本（任何入口都只提案，不自动建队）。
  *
- * 规则只会做关键词匹配，看不出「这件事一个人更快」或该如何拆解；所以自动路径只把
- * 候选名单贴到板上，由协调者在同一回合里决定怎么派。但鲸群模式下每条消息都必须由
- * worker 处理：候选只是建议，协调者必须用 swarm_assign 派至少一个 worker，即使是
+ * 规则只会做关键词匹配，看不出「这件事一个人更快」或该如何拆解；所以无论是常驻开关
+ * 触发的消息，还是显式 `/swarm <任务>` / `/swarm start <任务>` / Web 面板启动，规则命中
+ * 都只把候选名单贴到板上，由协调者在同一回合里决定怎么派。但鲸群模式下每条消息都必须
+ * 由 worker 处理：候选只是建议，协调者必须用 swarm_assign 派至少一个 worker，即使是
  * 简单问题/小任务也不得自己回答或动手。
  */
 export function proposalText(assignment, defaultRoute) {
@@ -66,7 +67,7 @@ export function proposalText(assignment, defaultRoute) {
     + 'briefs, owns and acceptance as needed; staffing the round is required.'
 }
 
-/** 自动路径未命中规则（或 autoAssign=false）时下发给协调者的强制派工说明。 */
+/** 未命中规则（或 autoAssign=false）时下发给协调者的强制派工说明。 */
 export const NO_MATCH_NOTE = 'No staffing rule matched the original request. Whale Pod mode is on, so this message must '
   + 'still be handled by a worker: use swarm_assign now to staff at least one worker for it — even when it is a simple '
   + 'question, a status update, or a small task, do not answer it yourself and do not do the work yourself.'
@@ -123,7 +124,7 @@ function omittedRouteText(root, selection) {
 function autoFailureText(root, error, selection) {
   const fallback = omittedRouteText(root, selection)
   const reason = String(error?.message ?? error).replace(/\s+/g, ' ').trim().slice(0, 300)
-  return `自动建队失败，本轮没有开班。原因：${reason}\n解法一（无需显式路由）：不传 route 重新派活，成员会${fallback.chinese}。\n解法二（要用更多模型）：先调 list_subagent_models 查 DSH 已授权的子代理模型；要在更多模型上开班，去 DSH 设置「允许 Agent 为子智能体选择模型」勾选，然后再发一次。`
+  return `自动开班失败，本轮没有开班。原因：${reason}\n解法一（无需显式路由）：不传 route 重新派活，成员会${fallback.chinese}。\n解法二（要用更多模型）：先调 list_subagent_models 查 DSH 已授权的子代理模型；要在更多模型上开班，去 DSH 设置「允许 Agent 为子智能体选择模型」勾选，然后再发一次。`
 }
 
 /**
@@ -187,7 +188,7 @@ export class SwarmRuntime {
     // Root session id → when the user cancelled its turn (see USER_CANCEL_WINDOW_MS).
     this.userCancels = new Map()
     this.lifetime = new AbortController()
-    // 自动建队那一轮的说明：不再发一条 user 消息插队，而是作为系统提示的一部分交给协调者。
+    // 规则命中提案那一轮（delivery='prompt'）的说明：不插队发 user 消息，而是作为系统提示的一部分交给协调者。
     this.roundNotes = new Map()
     this.closed = false
   }
@@ -357,6 +358,7 @@ export class SwarmRuntime {
     const previous = this.board(root)
     const initialPolicy = this.policy()
     // 0.9.73：自动路径与显式 /swarm 走同一条匹配路径，问句不再降级为 followup。
+    // 0.9.74：规则命中时任何入口都只提案，delivery 只决定交接方式（系统提示 / followup）。
     const assignment = resolveAutoAssignment(config, objective)
     // Both automatic and coordinator-only followup paths inherit the root route.
     assertRouteAllowed(root.model.current(), assignment.config.blockedModels ?? [])
@@ -373,11 +375,11 @@ export class SwarmRuntime {
       const route = worker.route
       return [JSON.stringify([route.provider, route.model, route.reasoningEffort]), route]
     }))
-    // 自动路径只提案、不创建成员，因此只预检会被实际采用的配置默认路由。
-    const createsMembers = delivery !== 'prompt'
+    // 规则命中只提案、不创建成员；路由预检不因此跳过：规则里的显式 worker 路由与配置的
+    // verifier/auditor 默认路由都在开板前校验（协调者随后用 swarm_assign 派工时还会再校验）。
     for (const route of [
-      ...(createsMembers && roleRoutes.verifierRoute ? [roleRoutes.verifierRoute] : []),
-      ...(createsMembers && roleRoutes.auditorRoute && assignment.workers.some(worker => worker.role === 'auditor') ? [roleRoutes.auditorRoute] : []),
+      ...(roleRoutes.verifierRoute ? [roleRoutes.verifierRoute] : []),
+      ...(roleRoutes.auditorRoute && assignment.workers.some(worker => worker.role === 'auditor') ? [roleRoutes.auditorRoute] : []),
     ]) {
       if (route) routes.set(JSON.stringify([route.provider, route.model, route.reasoningEffort]), route)
     }
@@ -398,20 +400,14 @@ export class SwarmRuntime {
     assertRouteAllowed(root.model.current(), policy.blockedModels ?? [])
     for (const route of routes.values()) this.assertRouteAuthorized(root, route)
     // open checks round ownership once and invokes prepare synchronously before its first append.
-    // 自动路径（delivery === 'prompt'）只提案、不建成员：规则只会匹配关键词，看不出
-    // 「一个人更快」。预检流程（路由校验、取消、容量、换轮）保持不变，最后「落成员」
-    // 这一步换成「落一份候选名单」，由协调者本回合用 swarm_assign 派工。
-    const proposing = delivery === 'prompt'
+    // 0.9.74：规则命中不再有「自动建队」例外——自动开关、显式 /swarm 命令与 Web 启动都只
+    // 提案、不建成员：规则只会匹配关键词，看不出「一个人更快」。预检流程（路由校验、取消、
+    // 换轮）保持不变，最后「落成员」这一步换成「落一份候选名单」，由协调者本回合用
+    // swarm_assign 派工。delivery 仍决定交接方式：prompt 走系统提示 roundNote（自动轮次绝不
+    // 注入合成 user 消息），followup 走插件 notice（命令文本本身不进入模型上下文）。
     let delta
-    const board = this.open(root, objective, candidate => {
-      delta = proposing
-        ? { posts: [note(LEAD, [], 'post', proposalText(assignment, defaultSelection.route))] }
-        : plan(candidate, { workers: assignment.workers }, defaultSelection.route, defaultSelection.origin, roleRoutes)
-      if (proposing) return
-      // A caller can supply a narrower initial policy. A live edit supersedes it.
-      if (initialPolicy.maxWorkersPerRound === policy.maxWorkersPerRound &&
-        initialPolicy.blockedModels === policy.blockedModels) this.validateAssignments(candidate, delta, assignment.config)
-      this.validateAssignments(candidate, delta, policy)
+    const board = this.open(root, objective, () => {
+      delta = { posts: [note(LEAD, [], 'post', proposalText(assignment, defaultSelection.route))] }
     })
     try {
       // The explicit followup below is the coordinator's copy of the goal (and attachments).
@@ -421,15 +417,9 @@ export class SwarmRuntime {
       if (delivery !== 'prompt') signal.throwIfAborted()
       // 投递等待期间用户可能已经停止/换轮：这时不能再往协调者补旧任务提示（v0.7.8 评审 P1）。
       if (!this.current(root, board.id)) throw new Error('The round changed or closed before staffing completed.')
-      // 自动建队不再 root.followup 一条 user 消息（那会排在用户消息后面「插队」）。
-      // 需要的上下文改用系统提示片段下发，见 tools.js 的 coordinator 策略。
-      const names = assignment.rules.map(rule => rule.name).join(', ')
-      const note = proposing
-        ? proposalText(assignment, defaultSelection.route) + noRepoAdvisory(this.ctx, root)
-        : `This round was staffed automatically by rules: ${names}. Initial assignments were published with their briefs; `
-          + 'do not create duplicate assignments. Use swarm_board to check the current roster and work.'
-          + bareNotice(assignment.workers)
-          + noRepoAdvisory(this.ctx, root)
+      // 规则命中的这一轮只把候选名单交给协调者：prompt 走系统提示（自动轮次不插 user 消息），
+      // followup 走带任务目标的 notice（/swarm 命令文本本身不会进入模型上下文）。
+      const note = proposalText(assignment, defaultSelection.route) + noRepoAdvisory(this.ctx, root)
       if (delivery === 'prompt') this.roundNotes.set(board.id, note)
       else {
         // 最后一个 await 之后策略可能已经变了：给协调者排「下一次模型工作」之前必须再走同一条准入闸门。
@@ -449,7 +439,7 @@ export class SwarmRuntime {
       throw error
     }
     this.monitor(root, board.id)
-    return { board: this.board(root), mode: proposing ? 'propose' : 'auto' }
+    return { board: this.board(root), mode: 'propose' }
   }
 
   assertRouteAuthorized(root, route) {
@@ -1087,7 +1077,7 @@ export class SwarmRuntime {
   }
 
   /**
-   * 这一轮还有投递/激活在途（可能正在等宿主的并发名额）。自动建队与 open()
+   * 这一轮还有投递/激活在途（可能正在等宿主的并发名额）。规则命中开板与 open()
    * 判断「是否停摆」时必须算上它，否则等待名额的简报会被新一轮顶掉（v0.7.8 评审 P2）。
    */
   busy(root) {

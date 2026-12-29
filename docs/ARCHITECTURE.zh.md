@@ -28,7 +28,7 @@ Whale Pod 是 DSH 的 Host + Web Client 插件：当前主会话担任协调者�
 - `role: 'auditor'` 的成员是审计员（独立验收类 worker）：不配 verifier，报告落板即可收尾；
 - 每份交付按准确帖号验收，返工或改简报会使旧验收失效；
 - 主会话重开后恢复消息板、成员状态、路由和投递游标；
-- 支持关键词规则匹配（显式 `/swarm` 命中直接建队；常驻开关的自动路径只贴候选名单、由协调者用 `swarm_assign` 派工），也支持协调者用工具手动建队。
+- 支持关键词规则匹配（无论显式 `/swarm`、`/swarm start`、Web 启动还是常驻开关的自动路径，命中规则都只贴候选名单、不自动建队，由协调者用 `swarm_assign` 派工），也支持协调者用工具手动建队。
 
 本插件**不是**独立服务：没有额外数据库、消息队列或常驻 HTTP 服务。关键词匹配是大小写不敏感的字面量子串匹配，不是语义路由；实际模型调用、权限、并发上限、会话持久化与工作树均由 DSH Host 提供。
 
@@ -159,13 +159,13 @@ Host 另观察 `plugin:worktree/created`。只有标记为 `isolated` 的当前�
 
 三个必须同时成立的环节，缺一会让显示名「静默消失」：
 
-1. `src/config.js` 的 `resolveAutoAssignment()` 必须把 `displayName` 传进 `plan()`（规则建队路径）；
+1. `src/config.js` 的 `resolveAutoAssignment()` 必须把 `displayName` 带进规则候选名单（`proposalText`；协调者随后 `swarm_assign` 时由 `plan()` 继续保留）；
 2. `src/board.js` 的 `memberSchema` 必须声明 `displayName`——zod 会剥掉未声明的键，`apply()` 与 `wire` 两处都会丢字段（0.7.0 的真实缺陷就在这里）；
 3. Client 端统一走 `memberLabel()`，不要在各视图里自己读 `member.displayName`。
 
 老舰队兜底：会话页挂载时用 Remote `config` 端点读一次实时配置，摊平成 `alias → displayName`；所以给「建队时还没有显示名」的成员补名字不需要重开舰队。设置页的「补齐显示名」按角色标签只补空值。
 
-## 4. 开班与自动分派
+## 4. 开班与规则提案
 
 ### 4.1 统一入口
 
@@ -176,14 +176,13 @@ SwarmRuntime.startConfigured
   → resolveAutoAssignment(config, objective)   // 0.9.73：问句不再降级，与 /swarm 同一匹配路径
   → 校验所有不同的显式 provider/model/reasoningEffort
   → openBoard（ coordinator + monitor，配置 narrator 时加 narrator ）
-  → 有命中且 delivery='followup'（显式 /swarm）：plan() 一次性写入全部 worker / verifier 与公开 brief
-  → 有命中且 delivery='prompt'（自动路径）：只贴 proposalText 候选名单，不创建/启动 worker（mode='propose'）
+  → 有命中（0.9.74 起任何入口）：只贴 proposalText 候选名单，不创建/启动 worker/verifier/auditor（mode='propose'）
   → 无命中或 autoAssign=false：只开 coordinator + monitor 空板
   → publish() / deliver()
-  → followup：给协调者注入插件 notice 引导副本；prompt：说明写入 roundNotes 随系统提示下发（绝不插入 user 消息）
+  → followup（显式 /swarm / Web 启动）：给协调者注入带目标与候选名单的插件 notice；prompt（自动路径）：说明写入 roundNotes 随系统提示下发（绝不插入 user 消息）
 ```
 
-无规则命中或 `autoAssign:false` 时走 coordinator-only：先建立 coordinator + monitor（配置 narrator 时加入 narrator），再由协调者调用 `swarm_assign`。自动路径（`delivery='prompt'`）的 roundNote 明确要求：没有规则命中，但鲸群模式下本条消息必须由 worker 处理，协调者必须立即用 `swarm_assign` 派至少一个 worker，即使简单问题/小任务也不得自己回答或动手；显式 `/swarm` 未命中时的 guidance 同样要求 `swarm_assign`。自动路径命中规则也只贴候选名单、不建成员：`proposalText` 明确要求协调者本回合用 `swarm_assign` 派至少一个 worker（可调整候选、brief、owns、acceptance），不得以「简单问题/一个人更快」为由跳过派工。因此「已启动」不等于「已自动创建 worker」，应查看成员目录确认；只有显式 `/swarm` 命中规则才直接 `plan()` 建队。
+无规则命中或 `autoAssign:false` 时走 coordinator-only：先建立 coordinator + monitor（配置 narrator 时加入 narrator），再由协调者调用 `swarm_assign`。自动路径（`delivery='prompt'`）的 roundNote 明确要求：没有规则命中，但鲸群模式下本条消息必须由 worker 处理，协调者必须立即用 `swarm_assign` 派至少一个 worker，即使简单问题/小任务也不得自己回答或动手；显式 `/swarm` / Web 启动未命中时的 guidance 同样要求 `swarm_assign`。0.9.74 起规则命中在任何入口都只贴候选名单、不建成员：`proposalText` 明确要求协调者本回合用 `swarm_assign` 派至少一个 worker（可调整候选、brief、owns、acceptance），不得以「简单问题/一个人更快」为由跳过派工；路由预检（规则里的显式 worker 路由、配置的 `verifierRoute`/`auditorRoute` 与 `narratorRoute`）仍在开板前执行，非法/未授权路由不会留下活动 board 或候选帖。因此「已启动」不等于「已创建 worker」，必须查看成员目录确认；`swarm_assign` 是唯一创建/派发 worker 的入口。
 
 匹配规则按显示顺序筛选 `enabled` 项；`any` 要求任一词、`all` 要求全部词被目标文本包含。多条命中规则的 worker 取并集；`taskTypes` 和 `role` 只用于设置页选择恢复，不参与 Host 匹配。配置中的 worker 别名全局唯一，避免并集冲突。
 
@@ -206,10 +205,10 @@ SwarmRuntime.startConfigured
 
 停摆的一轮不会先被「关闭」再建队，而是直接被新一轮的 `open` 记录取代（投影里仍是单 board）；`SwarmRuntime.open()` 使用同一条判据，所以手动 `/swarm` 也不会被停摆的一轮卡死。
 
-**注入方式（delivery）**：`startConfigured()` / `start()` 都带 `delivery` 参数，区分两条路径：
+**注入方式（delivery）**：`startConfigured()` / `start()` 都带 `delivery` 参数，它只决定交接方式，不改变「规则命中只提案」：
 
 - `prompt`（自动轮次，`auto.js` 传）：**绝不** `root.followup()` user 消息。用户消息本身就是目标；需要补的上下文（命中规则的候选名单与「必须本回合用 swarm_assign 派至少一个 worker」要求，或「无规则命中、只有协调者和监控者，必须立即用 swarm_assign 派工，简单问题也不得自己回答/动手」）写进 `SwarmRuntime.roundNotes`，由 `systemPrompt.section('agy-swarm:role')` 的协调者分支随提示装配，不进会话记录。
-- `followup`（`/swarm <任务>` 命令路径）：命令文本不会进入模型上下文，必须显式交接一条 `Swarm objective: …` 的 notice 消息。
+- `followup`（`/swarm <任务>` 命令路径与 Web `start`）：命令文本不会进入模型上下文，必须显式交接一条 `Swarm objective: …` 的 notice 消息；规则命中时同一条消息还带候选名单、路由与「本回合用 swarm_assign 派至少一个 worker」的要求，避免只贴帖而协调者收不到任务。
 
 历史：0.7.2 及之前自动路径也走 followup，于是「插件自己发了一段话排在用户消息后面」被真机复现三次；0.7.3 只堵了命中规则的分支，0.7.5 才把回退分支一起堵住。改动这里必须同时跑 `test/mode.test.js` 与 `test/runtime.test.js` 的三条契约用例。
 
@@ -378,7 +377,7 @@ Host 配置上限以 `src/config.js` 为准：50 条规则、每规则 32 个 wo
 - **新增 Remote 端点**：同时修改 `src/remote.js`、`src/service.js`、`src/typert.js`、`lib/typert.host.js`、`lib/client.js` 的 ENDPOINTS，并跑 contract/client/remote 测试。`removeMember` 的命名约束不能忘。
 - **新增配置字段**：同时覆盖 `index.js` 的 Cordis schema、`src/config.js` 规范化、Client normalize/clean/validate 和必要的 UI；验证 Host 与 Client 限制一致。
 - **修改 board 协议**：先设计旧 Session 重放和 fork 行为，再调整 schema/stateVersion、delta 与投影；不能只改 TypeScript 式数据结构而忽略已有记录。
-- **新增角色/模板**：修改 `src/options.js`，确认中英文 label/brief、唯一别名和自动建队结果；不要改变 verifier 的独立分配语义。
+- **新增角色/模板**：修改 `src/options.js`，确认中英文 label/brief、唯一别名和规则候选演练结果；不要改变 verifier 的独立分配语义。
 - **修改头像**：只改 `lib/avatar.js` / 素材后运行 `node tools/sync-avatar.mjs --write`，再用无 `--write` 命令做门禁；保持 CRLF/LF 和逐字节素材断言。
 - **修改 Client**：保留 `window.__ModuleLoader__.load(...)` 外壳和纯函数标记区；离线预览与真实 Edge 用例依赖这些桩。
 

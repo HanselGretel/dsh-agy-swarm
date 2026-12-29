@@ -2,6 +2,16 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 0.9.74 · 2026-12-29 · 正式版
+
+**规则命中不再自动建队：显式 `/swarm` 与 Web 启动也改为只提供候选名单。**
+
+- **取消手动入口的旧例外**：`/swarm <任务>`、`/swarm start <任务>`、Web 面板启动与常驻开关的自动路径现在共用同一契约——规则命中只把候选名单贴到讨论板（`result.mode = 'propose'`），不创建或启动任何 worker/verifier/auditor。由协调者在同一回合决策，并只能用 `swarm_assign` 创建/派发 worker；即使简单问题、状态查询或小任务也不得自己回答或动手。
+- **手动入口仍完成交接**：`/swarm` 命令文本不会进入模型上下文，因此手动与 Web 入口命中规则时仍随插件 notice 交接触发目标、候选名单（成员、简报、路由）与「本回合必须 `swarm_assign` 派至少一个 worker」的要求；自动开关路径继续只写入系统提示 `roundNote`，不注入合成 user 消息。未命中或 `autoAssign: false` 仍开空板并强制协调者当回合派工，0.9.73 的全消息进入鲸群、无问句降级/短确认跳过与协调者工具守卫均不变。
+- **路由预检不跳过**：规则中的显式 worker 路由、配置的 `verifierRoute`/`auditorRoute` 默认路由与 `narratorRoute` 仍在开板前校验授权、catalog 与 call config；非法/未授权路由仍在开板前报错、不留活动板或候选帖，协调者随后 `swarm_assign` 时仍会再校验。
+- **命令与界面文案**：命令成功语与 Web 启动提示增加 `propose` 分支（明确「候选名单已贴到讨论板，由协调者本回合用 `swarm_assign` 派工」），设置页的自动匹配规则说明与启动面板说明改为只提案，不再写「直接按名单派工/开工」。
+- **测试与文档**：更新原先断言手动 `/swarm` 命中规则自动建队的用例，新增 `/swarm`、`/swarm start`、Web 启动命中规则仅提案 + 候选名单帖 + 协调者交接回归，并保留路由预检、未命中空板、自动路径仅提案且不插 user 消息的覆盖；README、TESTING.md、docs/ARCHITECTURE.zh.md 与 8 个语种的 docs/DETAIL*.md 同步；`package.json` / `package-lock.json` 升到 0.9.74。`tools/release-check.mjs` 未改：其 Host rc 通道仍需显式提供 `DSH_RC_RUNTIME`（或 `--runtime`）才会运行，否则显式 SKIP 并标记宿主矩阵不完整。
+
 ## 0.9.73 · 2026-12-29 · 正式版
 
 **解读助理头像按所选模型显示；鲸群开关开启后每条直接消息都进入鲸群流程；协调者只分配、不亲自动手。**

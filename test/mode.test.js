@@ -316,7 +316,7 @@ test('an unauthorized rule route surfaces on the board instead of vanishing into
   assert.ok(board, 'the failure is visible on the board')
   assert.equal(board.phase, 'stopped')
   const notice = board.posts.find(post => post.kind === 'notice')
-  assert.match(notice.text, /自动建队失败/)
+  assert.match(notice.text, /自动开班失败/)
   assert.match(notice.text, /list_subagent_models/)
   assert.match(notice.text, /允许 Agent 为子智能体选择模型/)
   assert.doesNotMatch(notice.text, /\/swarm model/)

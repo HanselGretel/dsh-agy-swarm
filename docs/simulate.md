@@ -1,6 +1,6 @@
 # 鲸群组队预演（R8）
 
-`tools/simulate-team.mjs` 在不启动 DSH Host、不激活子 agent、不查询模型目录、不访问网络的前提下，预演一条用户任务会命中哪些规则，以及真实建队逻辑会规划哪些成员。
+`tools/simulate-team.mjs` 在不启动 DSH Host、不激活子 agent、不查询模型目录、不访问网络的前提下，预演一条用户任务会命中哪些规则，以及规则候选名单会规划哪些成员。0.9.74 起规则命中只提案、不自动建队，因此预演里的 `members` 是候选规划，不是实际创建的成员。
 
 预演直接调用生产代码的 `resolveAutoAssignment()`、`openBoard()` 和 `plan()`；没有另写关键词匹配、verifier 分配或路由继承算法。输出会去掉运行时才需要的随机 UUID 和时间戳，因此同一配置、任务与协调者路由的 JSON 可重复比较。
 
@@ -110,7 +110,7 @@ JSON 顶层字段顺序固定：
 | --- | --- |
 | `version` | 预演输出结构版本，目前为 `1`。 |
 | `ok` | 是否没有预演侧阻塞项。超过 `maxWorkersPerRound` 时为 `false`；协调者或 worker 命中黑名单时通过结构化错误返回 `false`。 |
-| `objective` / `mode` | 规范化后的任务文本，以及 `auto` 或 `followup`。 |
+| `objective` / `mode` | 规范化后的任务文本，以及规则匹配结果 `auto`（命中规则、有候选规划）或 `followup`（未命中）；它描述的是匹配规划，真实 `startConfigured()` 命中时返回 `propose` 并只贴候选名单。 |
 | `coordinatorRoute` | 本次预演使用的协调者路由。 |
 | `matchedRules` | 按真实匹配顺序排列的规则名与实际命中关键词。 |
 | `members` | 按 `openBoard()` + `plan()` 的真实顺序排列的 coordinator、monitor、verifier 和 worker。 |
@@ -118,9 +118,9 @@ JSON 顶层字段顺序固定：
 | `limit` | 是否超限、超出上限的 worker 名及与运行时一致的错误文案。 |
 | `notices` | 未命中、关闭自动组队或超限等可读说明。 |
 
-成员的 `overLimit` 只标记按顺序超出 `maxWorkersPerRound` 的 worker；不会把 verifier 计入 worker 上限。预演不会裁剪名单、替换模型或自行决定谁可以启动。真正的建队准入仍由 `src/runtime.js` 负责，本工具只呈现上限影响。
+成员的 `overLimit` 只标记按顺序超出 `maxWorkersPerRound` 的 worker；不会把 verifier 计入 worker 上限。预演不会裁剪名单、替换模型或自行决定谁可以启动；它只呈现协调者随后 `swarm_assign` 时的人数上限影响，真正的建队准入仍由 `src/runtime.js` 与 `swarm_assign` 负责。
 
-黑名单使用两道生产校验：worker 显式路由由 `normalizeConfig()` 检查；协调者当前路由在 `openBoard()` 前复用 `assertRouteAllowed()` 检查，与真实 `startConfigured()` 一致。后者同时覆盖自动建队、协调者-only followup，以及继承协调者路由的 worker/verifier。命中时输出下面的结构化错误、退出码 1，不生成看似可启动的成员计划；该策略检查仍是纯本地计算，不调用 Host 或模型目录。
+黑名单使用两道生产校验：worker 显式路由由 `normalizeConfig()` 检查；协调者当前路由在 `openBoard()` 前复用 `assertRouteAllowed()` 检查，与真实 `startConfigured()` 一致。后者同时覆盖规则命中提案、协调者-only followup，以及继承协调者路由的候选 worker/verifier。命中时输出下面的结构化错误、退出码 1，不生成看似可启动的成员计划；该策略检查仍是纯本地计算，不调用 Host 或模型目录。
 
 退出码：
 
@@ -161,6 +161,6 @@ DSH_RUNTIME_ENTRY=/path/to/extracted/node_modules/@deepseek-ai/dsh/lib/bin.js no
 DSH_RUNTIME_ENTRY=/path/to/extracted/node_modules/@deepseek-ai/dsh/lib/bin.js npm test
 ```
 
-`test/simulate.test.mjs` 覆盖：YAML/JSON 与 profile 条目读取、稳定 JSON、未命中与关闭自动组队、worker/协调者黑名单校验透传、超限成员呈现，以及最重要的生产一致性断言——同一配置和任务下，预演的成员名/角色/完整路由序列与真实 `SwarmRuntime.startConfigured()` 的 board 完全一致；显式非黑名单 worker 与继承 worker 两类黑名单协调者路径也与运行时同样拒绝，且 board/模型校验/激活均为 0。测试还确认正常预演阶段的 `listModels`、`resolveCallConfig` 和 `startActivation` 调用次数均为 0。
+`test/simulate.test.mjs` 覆盖：YAML/JSON 与 profile 条目读取、稳定 JSON、未命中与关闭自动组队、worker/协调者黑名单校验透传、超限成员呈现，以及生产规划一致性断言——同一配置和任务下，预演仍用 `plan()` 给出候选成员名/角色/路由，而真实 `SwarmRuntime.startConfigured()` 在 0.9.74 只返回 `propose`、贴出候选名单且不创建/启动任何 worker；显式非黑名单 worker 与继承 worker 两类黑名单协调者路径也与运行时同样拒绝，且 board/模型校验/激活均为 0。测试还确认正常预演阶段的 `listModels`、`resolveCallConfig` 和 `startActivation` 调用次数均为 0。
 
-已知限制：预演展示的是建队计划，不预测后续并发排队、worker 暂停、动态 `swarm_assign`、移除成员或运行时模型故障。
+已知限制：预演展示的是规则候选规划，不预测协调者后续如何调整 `swarm_assign`、并发排队、worker 暂停、移除成员或运行时模型故障。

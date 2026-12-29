@@ -17,8 +17,9 @@ const autoConfig = () => ({ quietMs: 60_000, autoAssign: true, rules: [
 
 function fixture(t, options = {}) {
   const session = { header: { id: 'root' } }
+  const inbox = []
   const root = { id: 'root', session, status: 'idle', model: { current: () => ({ provider: 'test', model: 'base' }) },
-    steer() {}, followup() {}, cancel: reason => cancels.push(reason) }
+    steer() {}, followup: message => inbox.push(message), cancel: reason => cancels.push(reason) }
   const child = { id: 'child', session: { header: { id: 'child', origin: 'subagent', parentSession: 'root' } } }
   const cancels = [], prompts = [], signals = [], edits = [], starts = []
   let seq = 0
@@ -58,7 +59,7 @@ function fixture(t, options = {}) {
   const rt = new SwarmRuntime(ctx, { stateOf: () => state }, currentConfig.quietMs, write, () => currentConfig)
   const remote = new SwarmRemote(ctx, rt, () => currentConfig, next => { currentConfig = next; rt.quietMs = next.quietMs })
   t.after(() => rt.dispose())
-  return { remote, rt, root, edits, prompts, signals, starts, cancels, getConfig: () => currentConfig }
+  return { remote, rt, root, edits, prompts, signals, starts, cancels, inbox, getConfig: () => currentConfig }
 }
 
 function recoveryArgs(f, name = 'alpha') {
@@ -67,6 +68,36 @@ function recoveryArgs(f, name = 'alpha') {
   return { sessionId: f.root.id, boardId: board.id, name, memberId: member.id,
     expected: recoveryTicket(member, pendingForMember(board, member)) }
 }
+
+async function staffAlpha(f, name = 'alpha') {
+  const board = f.rt.board(f.root)
+  await f.rt.publish(f.root, board.id, plan(board, { workers: [{
+    name, brief: 'Deliver the assigned work', route: { provider: 'test', model: 'fast' },
+  }] }))
+}
+
+test('Web start with a matching rule only proposes and hands the task and roster to the coordinator', async t => {
+  const f = fixture(t, { config: autoConfig() })
+  const started = await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
+  assert.equal(started.mode, 'propose')
+  assert.equal(started.board.phase, 'active')
+  assert.equal(started.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
+  assert.deepEqual(f.starts, [], 'Web start must not activate any worker on a rule match')
+  const proposal = started.board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.ok(proposal, 'the candidate roster must be posted on the board')
+  assert.match(proposal.text, /@alpha/)
+  assert.match(proposal.text, /test\/fast/)
+  assert.match(proposal.text, /Fix the API/)
+  assert.match(proposal.text, /use swarm_assign in this turn to staff at least one worker/)
+  assert.equal(f.inbox.length, 1, 'the Web entry must hand the objective to the coordinator')
+  const handoff = f.inbox[0].content[0].text
+  assert.match(handoff, /^Swarm objective: Fix API/)
+  assert.match(handoff, /@alpha/)
+  assert.match(handoff, /NOT staffed automatically/)
+  assert.match(handoff, /use swarm_assign in this turn to staff at least one worker/)
+  assert.match(handoff, /do not answer it yourself and do not do the work yourself/)
+  assert.doesNotMatch(handoff, /^\s*\//)
+})
 
 test('recovery retries only the original target and reports a queued receipt until the Host accepts', async t => {
   const f = fixture(t)
@@ -101,7 +132,9 @@ test('recovery retries only the original target and reports a queued receipt unt
 
 test('paused recovery without an outbox adds only one directed wake and rejects a wrong board or member id', async t => {
   const f = fixture(t, { config: autoConfig() })
-  await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
+  const started = await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
+  assert.equal(started.mode, 'propose')
+  await staffAlpha(f)
   const board = f.rt.board(f.root)
   const member = board.members.find(item => item.name === 'alpha')
   f.rt.change(f.root, board.id, { update: [{ id: member.id, state: 'paused', fault: 'model paused' }] })
@@ -119,6 +152,7 @@ test('paused recovery without an outbox adds only one directed wake and rejects 
 test('a recovery that loses its member mid-delivery rejects instead of writing the retired member', async t => {
   const f = fixture(t, { config: autoConfig() })
   await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
+  await staffAlpha(f)
   const board = f.rt.board(f.root)
   const args = recoveryArgs(f)
   f.rt.change(f.root, board.id, { update: [{ id: args.memberId, state: 'paused', fault: 'model paused' }] })
@@ -260,8 +294,13 @@ test('saveConfig uses the plugin entry, preserves existing editor fields and aff
   assert.deepEqual(options.blockedModels, ['gateway/moma/kimi-k3.1-pro'])
   assert.equal(options.maxWorkersPerRound, 4)
   const started = await f.remote.start({ sessionId: 'root', objective: 'Fix API now' })
-  assert.equal(started.mode, 'auto')
-  assert.equal(started.board.members.some(member => member.name === 'alpha'), true)
+  assert.equal(started.mode, 'propose')
+  assert.equal(started.board.members.some(member => member.name === 'alpha'), false)
+  const proposal = started.board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.match(proposal.text, /@alpha/)
+  assert.match(proposal.text, /test\/fast/)
+  assert.match(proposal.text, /Fix the API/)
+  assert.deepEqual(f.starts, [], 'a saved matching rule must not auto-staff the round')
   assert.throws(() => f.remote.config({ extra: true }), /Unexpected endpoint argument/)
   await assert.rejects(f.remote.saveConfig({}), /config is required/)
   await assert.rejects(f.remote.saveConfig({ config: { quietMs: -1 } }), /quietMs/)
@@ -289,7 +328,9 @@ test('Remote endpoints reject non-root sessions, malformed arguments and operati
 test('post, tell, revise, removeMember and stop operate on the authenticated active board', async t => {
   const f = fixture(t, { config: autoConfig() })
   const started = await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
-  const alpha = started.board.members.find(member => member.name === 'alpha')
+  assert.equal(started.mode, 'propose')
+  await staffAlpha(f)
+  const alpha = f.rt.board(f.root).members.find(member => member.name === 'alpha')
   assert.equal(alpha.started, true)
   const posted = await f.remote.post({ sessionId: 'root', boardId: started.board.id, text: '@alpha please check the tests' })
   assert.deepEqual(posted.addressed, ['alpha'])
@@ -343,7 +384,8 @@ test('saveConfig reports an unavailable editor or plugin entry without changing 
 test('direct messages pass an AbortSignal and return the host message id', async t => {
   const f = fixture(t, { config: autoConfig() })
   const started = await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
-  const alpha = started.board.members.find(member => member.name === 'alpha')
+  await staffAlpha(f)
+  const alpha = f.rt.board(f.root).members.find(member => member.name === 'alpha')
   const told = await f.remote.tell({ sessionId: 'root', name: 'alpha', boardId: started.board.id, memberId: alpha.id, text: 'please re-run the failing case' })
   assert.equal(f.signals.length, 1)
   assert.ok(f.signals[0] instanceof AbortSignal, '必须把 AbortSignal 作为第二个参数传给宿主 prompt')
@@ -356,7 +398,8 @@ test('direct messages pass an AbortSignal and return the host message id', async
 test('Web tell rejects a newly blocked member route without prompting, while allowing the same route before policy changes', async t => {
   const f = fixture(t, { config: autoConfig() })
   const started = await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
-  const member = started.board.members.find(item => item.name === 'alpha')
+  await staffAlpha(f)
+  const member = f.rt.board(f.root).members.find(item => item.name === 'alpha')
   const allowed = await f.remote.tell({ sessionId: 'root', name: 'alpha', memberId: member.id, boardId: started.board.id, text: 'allowed detail' })
   assert.equal(allowed.messageId, 'm-1')
   assert.equal(f.prompts.length, 1)
@@ -378,6 +421,7 @@ test('a stale panel cannot stop or mutate a newer round', async t => {
   await f.remote.stop({ sessionId: 'root', boardId: stale })
   const second = await f.remote.start({ sessionId: 'root', objective: 'Fix API again' })
   assert.notEqual(second.board.id, stale)
+  await staffAlpha(f)
   await assert.rejects(f.remote.stop({ sessionId: 'root' }), /boardId requires text/)
   await assert.rejects(f.remote.tell({ sessionId: 'root', boardId: second.board.id, name: 'alpha', memberId: 'expired', text: 'private' }), /member changed/)
   assert.equal(f.prompts.length, 0)
@@ -398,7 +442,8 @@ test('a stale panel cannot stop or mutate a newer round', async t => {
 test('post returns its own new post number', async t => {
   const f = fixture(t, { config: autoConfig() })
   const started = await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
-  const before = started.board.posts.length
+  await staffAlpha(f)
+  const before = f.rt.board(f.root).posts.length
   const first = await f.remote.post({ sessionId: 'root', boardId: started.board.id, text: '@alpha left one' })
   const second = await f.remote.post({ sessionId: 'root', boardId: started.board.id, text: '@alpha right two' })
   assert.equal(first.post, before + 1)
@@ -423,6 +468,7 @@ test('a partial save uses the locked editor values and rejects conflicting updat
 test('concurrent RPC retries return the same receipt and never publish another copy', async t => {
   const f = fixture(t, { config: autoConfig() })
   const { board } = await f.remote.start({ sessionId: 'root', objective: 'Fix API' })
+  await staffAlpha(f)
   const request = { sessionId: 'root', boardId: board.id, text: '@alpha one post', clientRequestId: '54df4d66-38d8-48db-83fd-2d4ed0c1505d' }
   const [a, b] = await Promise.all([f.remote.post(request), f.remote.post(request)])
   assert.deepEqual(a, b)

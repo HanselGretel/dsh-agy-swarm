@@ -151,7 +151,7 @@ test('JSON preview is deterministic despite random ids and timestamps in board p
   assert.equal(first.counts.totalMembers, 5)
 })
 
-test('preview members and routes equal actual startConfigured with zero preview Host calls', async t => {
+test('preview keeps the rule plan while the actual start only posts that roster with zero preview Host calls', async t => {
   const config = configWith([
     worker('override', { reasoningEffort: 'low' }),
     worker('inherited', { provider: '', model: '' }),
@@ -162,10 +162,16 @@ test('preview members and routes equal actual startConfigured with zero preview 
     'preview must not validate models, resolve model configs or activate children')
 
   const actual = await fixture.rt.startConfigured(fixture.root, 'Fix API', [], config)
-  assert.equal(actual.mode, 'auto')
-  assert.deepEqual(publicMembers(preview.members), publicMembers(actual.board.members))
-  assert.deepEqual(preview.members.map(member => member.name), actual.board.members.map(member => member.name))
-  assert.equal(fixture.calls.startActivation, 2, 'runtime sanity check: both workers activated; the verifier waits for a real report')
+  assert.equal(actual.mode, 'propose')
+  // 0.9.74：规则命中只提案——预览里的 worker/verifier 仍是候选规划，但实际不创建、不启动任何人。
+  assert.deepEqual(preview.members.map(member => member.name), ['coordinator', 'monitor', 'verifier', 'override', 'inherited'])
+  assert.equal(publicMembers(preview.members.filter(member => ['worker', 'verifier'].includes(member.role))).length, 3)
+  assert.equal(actual.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
+  const proposal = actual.board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.match(proposal.text, /@override/)
+  assert.match(proposal.text, /@inherited/)
+  assert.match(proposal.text, /test\/base/)
+  assert.equal(fixture.calls.startActivation, 0, 'a proposal must not activate any worker or verifier')
 })
 
 for (const [kind, planned] of [

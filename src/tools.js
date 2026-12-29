@@ -292,7 +292,7 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
         : ''
       if (f.member.state === 'killed') return ''
       if (f.member.role === 'coordinator') {
-        // 自动建队那一轮的说明随系统提示下发：不再用 followup 插一条 user 消息。
+        // 规则命中提案那一轮的说明随系统提示下发：不再用 followup 插一条 user 消息。
         const note = rt.roundNote(f.root)
         return note ? `${coordinatorPolicy}\n${note}` : coordinatorPolicy
       }

@@ -8,8 +8,9 @@ import { registerSwarmTools } from '../src/tools.js'
 function routeFixture(t, options = {}) {
   const coordinatorRoute = { provider: 'test', model: 'base', reasoningEffort: 'max' }
   const session = { header: { id: 'root' } }
+  const inbox = []
   const root = { id: 'root', session, status: 'idle', model: { current: () => coordinatorRoute },
-    steer() {}, followup() {} }
+    steer() {}, followup: message => inbox.push(message) }
   const starts = [], resolvedRoutes = [], sent = []
   const extraAgents = new Map()
   let seq = 0
@@ -44,7 +45,7 @@ function routeFixture(t, options = {}) {
   let currentConfig = normalizeConfig(options.config ?? {})
   const rt = new SwarmRuntime(ctx, { stateOf: () => state }, 60_000, append, () => currentConfig)
   t.after(() => rt.dispose())
-  return { rt, ctx, root, starts, resolvedRoutes, sent, extraAgents, coordinatorRoute,
+  return { rt, ctx, root, starts, resolvedRoutes, sent, inbox, extraAgents, coordinatorRoute,
     getConfig: () => currentConfig, setRawConfig: next => { currentConfig = next } }
 }
 
@@ -78,7 +79,7 @@ test('an automatic start validates explicit routes but only proposes the roster 
   assert.doesNotMatch(proposal.text, /do not staff anyone|just finish it/i)
 })
 
-test('the manual followup path still staffs and activates members directly', async t => {
+test('the manual followup path only proposes and hands the roster to the coordinator', async t => {
   const f = routeFixture(t)
   const overrideRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
   const result = await f.rt.startConfigured(f.root, 'Fix API', [], { rules: [
@@ -87,16 +88,29 @@ test('the manual followup path still staffs and activates members directly', asy
       { name: 'inherited', brief: 'Inherit the coordinator route', provider: '', model: '' },
     ] },
   ] })
-  assert.equal(result.mode, 'auto')
-  assert.deepEqual(byName(result.board, 'override').route, overrideRoute)
-  assert.deepEqual(byName(result.board, 'inherited').route, f.coordinatorRoute)
-  assert.deepEqual(byName(result.board, 'verifier').route, f.coordinatorRoute)
-  assert.deepEqual(f.starts.map(start => start.label), ['@override', '@inherited'])
+  assert.equal(result.mode, 'propose')
+  // 0.9.74：显式 /swarm 命中规则不再自动建队——没有 worker/verifier 成员，也不激活任何人。
+  assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
+  assert.deepEqual(f.starts, [], 'a proposal must not activate anyone')
+  // 候选名单仍要写清成员、显式路由与继承情况，协调者才能照抄或调整。
+  const proposal = result.board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.match(proposal.text, /@override/)
+  assert.match(proposal.text, /@inherited/)
+  assert.match(proposal.text, /test\/fast/)
+  assert.match(proposal.text, /test\/base/)
+  assert.match(proposal.text, /\(inherited\)/)
+  assert.match(proposal.text, /use swarm_assign in this turn to staff at least one worker/)
+  // 命令文本不进模型上下文：必须把任务与候选名单一起交接给协调者。
+  assert.equal(f.inbox.length, 1)
+  assert.match(f.inbox[0].content[0].text, /^Swarm objective: Fix API/)
+  assert.match(f.inbox[0].content[0].text, /@override/)
+  assert.match(f.inbox[0].content[0].text, /NOT staffed automatically/)
+  assert.match(f.inbox[0].content[0].text, /use swarm_assign in this turn to staff at least one worker/)
 })
 
 // ---- 0.9.72：角色默认路由（verifierRoute / auditorRoute / narratorRoute） ----
 
-test('auto-staffed verifiers use configured verifierRoute (explicit) while workers keep inherited routing', async t => {
+test('a matched rule still preflights the configured verifierRoute but only proposes workers', async t => {
   const verifierRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
   const config = {
     verifierRoute,
@@ -106,15 +120,16 @@ test('auto-staffed verifiers use configured verifierRoute (explicit) while worke
   }
   const f = routeFixture(t, { config })
   const result = await f.rt.startConfigured(f.root, 'Fix API', [], config)
-  assert.equal(result.mode, 'auto')
-  const verifier = byName(result.board, 'verifier')
-  assert.deepEqual(verifier.route, verifierRoute, '验收者使用配置的 verifierRoute')
-  assert.equal(verifier.routeOrigin, 'explicit', '配置默认路由按显式来源记录')
-  const worker = byName(result.board, 'worker-a')
-  assert.deepEqual(worker.route, f.coordinatorRoute, '普通 worker 仍继承协调者')
-  assert.equal(worker.routeOrigin, 'inherited')
+  assert.equal(result.mode, 'propose')
+  // 0.9.74：只提案，不创建 worker/verifier，也不启动任何子会话；配置默认路由的校验不跳过。
+  assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
+  assert.deepEqual(f.starts, [])
   assert.ok(f.resolvedRoutes.some(route => JSON.stringify(route) === JSON.stringify(verifierRoute)),
     '配置的 verifierRoute 在开板前经过 catalog/call-config 预检')
+  const proposal = result.board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.match(proposal.text, /@worker-a/)
+  assert.match(proposal.text, /test\/base/, 'route-less candidates show the coordinator route they inherit')
+  assert.match(f.inbox[0].content[0].text, /@worker-a/)
 })
 
 test('swarm_assign applies configured verifierRoute/auditorRoute and lets explicit routes win', async t => {

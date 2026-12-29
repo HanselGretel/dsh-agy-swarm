@@ -732,18 +732,23 @@ test('a blocked coordinator route rejects direct, followup and automatic starts 
   assert.equal(automatic.starts.length, 0)
 })
 
-test('automatic staffing enforces maxWorkersPerRound without starting a partial team or a failed board', async t => {
+test('a rule-matched start with more candidates than maxWorkersPerRound only proposes and starts nobody', async t => {
   const f = fixture(t, undefined, 60_000, false)
-  await assert.rejects(f.rt.startConfigured(f.root, 'Fix API', [], {
+  const result = await f.rt.startConfigured(f.root, 'Fix API', [], {
     maxWorkersPerRound: 1,
     rules: [{ id: 'capacity', name: 'Capacity', keywords: ['api'], workers: [
       { name: 'left', brief: 'Read left.md', provider: 'test', model: 'base' },
       { name: 'right', brief: 'Read right.md', provider: 'test', model: 'base' },
     ] }],
-  }), { message: 'Too many workers: 2 (maxWorkersPerRound 1). Finish or retire workers first.' })
-  assert.equal(f.starts.length, 0)
-  // v0.7.11 评审 F1：候选校验在提交之前完成，不能先写一块“新开又停止”的失败板。
-  assert.equal(f.read(), null)
+  })
+  assert.equal(result.mode, 'propose')
+  assert.equal(result.board.phase, 'active')
+  assert.equal(result.board.members.filter(member => ['worker', 'auditor'].includes(member.role)).length, 0)
+  assert.deepEqual(f.starts, [], 'the proposal must not activate any candidate')
+  const proposal = f.read().posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.match(proposal.text, /@left/)
+  assert.match(proposal.text, /@right/)
+  assert.match(proposal.text, /use swarm_assign in this turn to staff at least one worker/)
 })
 
 test('a rejected automatic start leaves the previous visible board untouched', async t => {
@@ -751,18 +756,17 @@ test('a rejected automatic start leaves the previous visible board untouched', a
   f.rt.close(f.root, f.read(), { phase: 'stopped', posts: [note('user', [], 'finish', 'previous round finished')] })
   const before = f.read()
   await assert.rejects(f.rt.startConfigured(f.root, 'Fix API', [], {
-    maxWorkersPerRound: 1,
     rules: [{ id: 'capacity', name: 'Capacity', keywords: ['api'], workers: [
-      { name: 'left', brief: 'Read left.md', provider: 'test', model: 'base' },
-      { name: 'right', brief: 'Read right.md', provider: 'test', model: 'base' },
+      { name: 'left', brief: 'Read left.md', provider: 'test', model: 'missing' },
     ] }],
-  }), /Too many workers/)
+  }), /absent from the selected provider/)
   assert.equal(f.read().id, before.id, '上一轮仍然可见')
   assert.equal(f.read().posts.length, before.posts.length)
   assert.equal(f.read().phase, 'stopped')
+  assert.equal(f.starts.length, 0)
 })
 
-test('a live round still wins over a capacity error', async t => {
+test('a live round still wins over a rule-matched proposal', async t => {
   const f = fixture(t)
   await assert.rejects(f.rt.startConfigured(f.root, 'Fix API', [], {
     maxWorkersPerRound: 1,
@@ -926,7 +930,7 @@ test('an omitted route names the DSH default child model when one is configured'
   assert.doesNotMatch(notice.text, /\/swarm model/)
 })
 
-test('automatic staffing preflights and activates route-less members on the Host default', async t => {
+test('a rule-matched proposal resolves the Host default for route-less candidates without staffing', async t => {
   const f = fixture(t, undefined, 60_000, false)
   const fallback = { provider: 'test', model: 'fast' }
   f.ctx.get = name => name === 'subagentModelSelection' ? {
@@ -938,14 +942,16 @@ test('automatic staffing preflights and activates route-less members on the Host
       { name: 'defaulted', brief: 'Use the Host default', provider: '', model: '' },
     ] }],
   })
-  assert.deepEqual(byName(result.board, 'defaulted').route, fallback)
-  assert.deepEqual(byName(result.board, 'verifier').route, fallback)
-  assert.equal(byName(result.board, 'defaulted').routeOrigin, 'default')
-  assert.equal(byName(result.board, 'verifier').routeOrigin, 'default')
-  assert.deepEqual(f.starts.find(start => start.label === '@defaulted')?.agentOptions, fallback)
+  assert.equal(result.mode, 'propose')
+  assert.deepEqual(f.starts, [], 'a proposal must not activate anyone')
+  assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
   assert.deepEqual(f.resolvedRoutes, [fallback])
-  await f.publish(message(f.read(), 'user', '@defaulted continue on the configured default'))
-  assert.equal(f.sent.length, 1, 'a Host default is not rechecked as an explicit selection')
+  const proposal = result.board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.match(proposal.text, /@defaulted/)
+  assert.match(proposal.text, /test\/fast/)
+  assert.match(proposal.text, /\(inherited\)/, 'the roster still names the route the candidate would inherit')
+  assert.match(f.coordinatorInbox[0].content[0].text, /@defaulted/)
+  assert.match(f.coordinatorInbox[0].content[0].text, /use swarm_assign in this turn to staff at least one worker/)
 })
 
 test('manual swarm_assign activates route-less members on the same Host default', async t => {
@@ -1155,14 +1161,58 @@ test('a finished round is replaced by the next message, a live one is not', { ti
   } finally { Date.now = realNow }
 })
 
-test('the manual command path still hands the objective over with a followup', { timeout: 5000 }, async t => {
+test('the manual command path only proposes and still hands the objective over with a followup', { timeout: 5000 }, async t => {
   const f = fixture(t, undefined, 60_000, false)
   const result = await f.rt.startConfigured(f.root, 'please fix the parser', [], autoConfig, new AbortController().signal, 'followup')
-  assert.equal(result.mode, 'auto')
+  assert.equal(result.mode, 'propose')
+  // 0.9.74：显式 /swarm 命中规则也只提案，不创建/启动任何 worker。
+  assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
+  assert.deepEqual(f.starts, [], 'a manual rule match must not activate any worker')
+  const proposal = f.read().posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.ok(proposal, 'the candidate roster must be on the board')
+  assert.match(proposal.text, /@left/)
+  assert.match(proposal.text, /test\/base/)
+  assert.match(proposal.text, /Read left\.md/)
+  assert.match(proposal.text, /use swarm_assign in this turn to staff at least one worker/)
   // 命令文本不会进入模型上下文（宿主把 /swarm … 交给了插件），所以必须显式交接
   assert.equal(f.coordinatorInbox.length, 1)
   assert.match(f.coordinatorInbox[0].content[0].text, /^Swarm objective: please fix the parser/)
+  assert.match(f.coordinatorInbox[0].content[0].text, /@left/)
+  assert.match(f.coordinatorInbox[0].content[0].text, /NOT staffed automatically/)
+  assert.match(f.coordinatorInbox[0].content[0].text, /use swarm_assign in this turn to staff at least one worker/)
+  assert.match(f.coordinatorInbox[0].content[0].text, /do not answer it yourself and do not do the work yourself/)
   assert.doesNotMatch(f.coordinatorInbox[0].content[0].text, /^\s*\//)
+})
+
+test('explicit /swarm and /swarm start with a matching rule only propose and hand the task over', async t => {
+  for (const rawInput of ['Fix API now', 'start Fix API now']) {
+    const f = fixture(t, undefined, 60_000, false, autoConfig)
+    const result = await command(f.rt, f.getConfig, {
+      agent: f.root, rawInput, attachments: [], signal: new AbortController().signal,
+    })
+    assert.equal(result.kind, 'success', rawInput)
+    assert.equal(result.mode, 'propose', rawInput)
+    assert.match(result.text, /候选名单已贴到讨论板/, rawInput)
+    const board = f.read()
+    assert.equal(board.phase, 'active')
+    assert.equal(board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
+    assert.deepEqual(f.starts, [], 'neither /swarm form may activate a worker on a rule match')
+    const proposal = board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+    assert.ok(proposal, 'the candidate roster must be posted on the board')
+    assert.match(proposal.text, /@left/)
+    assert.match(proposal.text, /test\/base/)
+    assert.match(proposal.text, /Read left\.md/)
+    assert.match(proposal.text, /use swarm_assign in this turn to staff at least one worker/)
+    // 命令文本不会进入模型上下文：协调者必须收到任务目标 + 候选名单 + 强制派工要求。
+    assert.equal(f.coordinatorInbox.length, 1)
+    const handoff = f.coordinatorInbox[0].content[0].text
+    assert.match(handoff, /^Swarm objective: Fix API now/)
+    assert.doesNotMatch(handoff, /^\s*\/|\n\/swarm /)
+    assert.match(handoff, /@left/)
+    assert.match(handoff, /NOT staffed automatically/)
+    assert.match(handoff, /use swarm_assign in this turn to staff at least one worker/)
+    assert.match(handoff, /do not answer it yourself and do not do the work yourself/)
+  }
 })
 
 test('coordinator guidance describes the live roster after a manually staffed automatic round', async t => {
@@ -1246,7 +1296,9 @@ test('a blocked coordinator is not woken by delivery and the policy state stays 
 test('a policy change during the publish window stops the coordinator followup', { timeout: 5000 }, async t => {
   const f = fixture(t, undefined, 60_000, false)
   const entered = Promise.withResolvers(), release = Promise.withResolvers()
-  f.ctx.sessions.flush = async () => { entered.resolve(); await release.promise; return true }
+  // A proposal creates no worker, so there is no drain to pause on; hold publish() itself.
+  const deliver = f.rt.deliver.bind(f.rt)
+  f.rt.deliver = async (...args) => { entered.resolve(); await release.promise; return deliver(...args) }
   const config = { rules: [{ id: 'api', name: 'API', keywords: ['api'], workers: [
     { name: 'left', brief: 'Read left.md', provider: 'test', model: 'base' },
   ] }] }
@@ -1255,7 +1307,7 @@ test('a policy change during the publish window stops the coordinator followup',
   f.setConfig({ blockedModels: ['test/base'] })
   release.resolve()
   const result = await starting
-  assert.equal(result.mode, 'auto')
+  assert.equal(result.mode, 'propose')
   assert.equal(f.coordinatorInbox.length, 0, '被禁的协调者不能被排入下一次模型工作')
   const lead = byName(f.read(), 'coordinator')
   assert.equal(lead.state, 'paused')
@@ -1424,7 +1476,7 @@ test('an unauthorized child model turns the failed auto start into a visible boa
   assert.equal(board.phase, 'stopped', 'a terminal board never blocks the next round')
   const notice = board.posts.find(post => post.kind === 'notice')
   assert.ok(notice, 'the board carries one system notice')
-  assert.match(notice.text, /自动建队失败/)
+  assert.match(notice.text, /自动开班失败/)
   // Both ways out must be spelled out, the free one first.
   assert.match(notice.text, /不传 route/)
   assert.match(notice.text, /继承协调者模型/)

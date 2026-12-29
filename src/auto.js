@@ -5,8 +5,10 @@
  * claims queued input, so the text is exactly what the user submitted. While
  * the mode is on, every direct message with text starts a round — including
  * questions and short confirmations such as 「继续」「好的」. Starting reuses
- * `SwarmRuntime.startConfigured`, which keeps `/swarm <task>`, rule matching,
- * route validation and the coordinator guidance on one path.
+ * `SwarmRuntime.startConfigured`, which keeps `/swarm <task>`, Web start, rule
+ * matching, route validation and the coordinator guidance on one path. Since
+ * 0.9.74 a matching rule only posts a candidate roster on every entry; no
+ * worker is created or started until the coordinator calls `swarm_assign`.
  */
 
 import { LIMITS } from './config.js'

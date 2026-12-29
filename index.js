@@ -90,8 +90,8 @@ export async function command(rt, getConfig, { agent, rawInput, attachments, sig
     if (input && !controls.has(verb)) {
       const objective = nonblank(verb === 'start' ? tail : input, 'task')
       const result = await rt.startConfigured(agent, objective, attachments ?? [], getConfig(), signal)
-      return { ...success(result.mode === 'auto'
-        ? '鲸群已按常用团队启动。用 /swarm board 查看分工与进度。'
+      return { ...success(result.mode === 'propose'
+        ? '已匹配常用团队，候选名单已贴到讨论板；协调者会在本回合用 swarm_assign 派工，稍后可用 /swarm board 查看分工与进度。'
         : '鲸群已启动，协调者正在拆解目标并分配任务；稍后可用 /swarm board 查看进度。'), mode: result.mode }
     }
     if (attachments?.length) throw new Error('附件请随 /swarm <任务> 一起发送。')
