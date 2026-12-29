@@ -77,6 +77,8 @@ dsh plugin --profile <profile> add @tigaly/dsh-whale-pod@latest
 | 成员 | 模型、当前任务、最近消息与等待原因，可恢复投递、修订任务或移除成员；点已启动子智能体头像同样在右侧栏打开其对话，不切换当前主会话 |
 | 关系图 | 谁在等谁、谁验收谁；支持回放、步进、倍速与全屏 |
 
+头像约定：协调者与成员按实际模型显示角色立绘；人类用户（目标帖 `@user`）是中性火柴人，监控者 `@monitor` 是眼睛图标，系统通知 `@system` 使用鲸群插件自己的小鲸鱼标志（与插件图标同源），都不借用模型立绘。
+
 ![讨论板](docs/images/session-messages.png)
 
 ![成员](docs/images/session-members.png)

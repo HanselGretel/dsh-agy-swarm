@@ -82,7 +82,7 @@ flowchart LR
 | 文件 | 责任 |
 | --- | --- |
 | `lib/client.js` | 单文件浏览器 ModuleLoader bundle；包含 Remote descriptor、设置页、会话四页签、图表、i18n 和样式。不是独立 Web 应用。 |
-| `lib/avatar.js` | 12 个内联 WebP 头像、FNV-1a 稳定分配和矢量兜底；同一实现同步到 Client 标记区。 |
+| `lib/avatar.js` | 12 个内联 WebP 头像、FNV-1a 稳定分配和矢量兜底；结构角色另有 `userAvatarSvg`（火柴人）、`monitorAvatarSvg`（眼睛）、`systemAvatarSvg`（与 `icon.svg` 同源的鲸鱼标志，系统通知不借用模型立绘）；同一实现同步到 Client 标记区。 |
 | `assets/avatars/` | 与内联 base64 逐字节一致的 12 张头像素材。 |
 | `cordis.patch.yml` | 默认配置：`quietMs: 30000`、`autoAssign: true`、`rules: []`。 |
 | `tools/preview/` | 使用真实 `lib/client.js` 的离线 Edge 预览；只替换 ModuleLoader、Remote 和投影测试桩。 |

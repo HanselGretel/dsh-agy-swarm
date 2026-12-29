@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { AVATAR_BITMAPS, AVATAR_PALETTES, AVATAR_VARIANTS, avatarSeedOf, avatarSvg, monitorAvatarSvg, userAvatarSvg } from '../lib/avatar.js';
+import { AVATAR_BITMAPS, AVATAR_PALETTES, AVATAR_VARIANTS, avatarSeedOf, avatarSvg, monitorAvatarSvg, systemAvatarSvg, userAvatarSvg } from '../lib/avatar.js';
 
 const SEEDS = AVATAR_VARIANTS.map((_, index) => index);
 const MEMBER_SEEDS = SEEDS.slice(1);
@@ -147,6 +147,44 @@ test('structural roles render neutral glyphs instead of model portraits', () => 
   // 尺寸跟随传入值，避免小图标被拉糊。
   assert.ok(monitorAvatarSvg(32).includes('width="32"') && monitorAvatarSvg(32).includes('height="32"'));
   assert.ok(userAvatarSvg(48).includes('width="48"'));
+})
+
+test('system notice avatar is the plugin whale icon, not a model portrait or user/monitor glyph', async () => {
+  const whale = systemAvatarSvg(64);
+  assert.ok(whale.includes('agy-avatar-system-svg'), 'the system avatar has its own class');
+  assert.equal(whale.includes('data:image/webp'), false, 'the system notice must not borrow a model portrait bitmap');
+  assert.equal(whale.includes('<image'), false, 'the system avatar embeds no image');
+  assert.equal(whale.includes('href='), false, 'the system avatar loads no external resource');
+  assert.equal(whale.includes('url('), false, 'the system avatar references no external paint or filter');
+  assert.equal(whale.includes('agy-avatar-user-svg'), false);
+  assert.equal(whale.includes('agy-avatar-monitor-svg'), false);
+  assert.equal(whale, systemAvatarSvg(64), 'same size is stable');
+
+  // 与仓库 icon.svg 同源：七条鲸鱼路径的 d 与 fill、以及眼睛圆点逐值保留。
+  const icon = await readFile(new URL('../icon.svg', import.meta.url), 'utf8');
+  const iconPaths = [...icon.matchAll(/<path\b[^>]*\bfill="([^"]+)"[^>]*\bd="([^"]+)"[^>]*\/>/g)].map(m => [m[1], m[2]]);
+  assert.equal(iconPaths.length, 7, 'icon.svg carries seven whale paths');
+  for (const [fill, d] of iconPaths) {
+    assert.ok(whale.includes(`fill="${fill}" d="${d}"`), `system avatar keeps the icon.svg path with fill ${fill}`);
+  }
+  const eye = /<circle\b[^>]*\bfill="([^"]+)"[^>]*\bcx="([^"]+)"[^>]*\bcy="([^"]+)"[^>]*\br="([^"]+)"[^>]*\/>/.exec(icon);
+  assert.ok(eye, 'icon.svg has the eye dot');
+  assert.ok(whale.includes(`<circle fill="${eye[1]}" cx="${eye[2]}" cy="${eye[3]}" r="${eye[4]}"/>`), 'system avatar keeps the icon.svg eye dot');
+
+  // 尺寸与 user/monitor 一致地跟随传入值并夹在 [12, 256]。
+  assert.ok(systemAvatarSvg(32).includes('width="32"') && systemAvatarSvg(32).includes('height="32"'));
+  assert.ok(systemAvatarSvg(48).includes('width="48"') && systemAvatarSvg(48).includes('height="48"'));
+  assert.ok(systemAvatarSvg(1).includes('width="12"'));
+  assert.ok(systemAvatarSvg(999).includes('width="256"'));
+  assert.ok(systemAvatarSvg(33.7).includes('width="34"'));
+
+  // 通用 avatarSvg 的兼容语义不变：'system' 仍按名字哈希落到同一变体（Avatar 组件层才特判）。
+  assert.equal(avatarSvg('system', { size: 64 }), avatarSvg(avatarSeedOf('system'), { size: 64 }));
+  for (let index = 0; index < AVATAR_VARIANTS.length; index += 1) {
+    assert.notEqual(whale, avatarSvg(index, { size: 64 }), `the whale must differ from model variant ${AVATAR_VARIANTS[index].key}`);
+  }
+  assert.notEqual(whale, monitorAvatarSvg(64));
+  assert.notEqual(whale, userAvatarSvg(64));
 })
 
 test('模型决定角色：同一模型总得到同一头像，且不受成员别名影响', () => {

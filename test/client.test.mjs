@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import vm from 'node:vm'
-import { avatarSvg, monitorAvatarSvg, userAvatarSvg } from '../lib/avatar.js'
+import { avatarSvg, monitorAvatarSvg, systemAvatarSvg, userAvatarSvg } from '../lib/avatar.js'
 import { normalizeConfig as hostNormalizeConfig } from '../src/config.js'
 import { configurationOptions } from '../src/options.js'
 import { openBoard } from '../src/board.js'
@@ -1369,7 +1369,7 @@ function createSessionHarness(remote = async () => { throw new Error('unused') }
     createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.flat(Infinity) } }),
   }
   const events = []
-  const factory = vm.runInNewContext(`(function(){${snippet}\nreturn createComponents})()`, { console, ...pure, avatarSvg, monitorAvatarSvg, userAvatarSvg,
+  const factory = vm.runInNewContext(`(function(){${snippet}\nreturn createComponents})()`, { console, ...pure, avatarSvg, monitorAvatarSvg, systemAvatarSvg, userAvatarSvg,
     crypto: globalThis.crypto, ...timers, CustomEvent,
     ...(eventTarget && { addEventListener: eventTarget.addEventListener.bind(eventTarget),
       removeEventListener: eventTarget.removeEventListener.bind(eventTarget) }),
@@ -1887,6 +1887,53 @@ test('structural avatars stay special and route-less members inherit the coordin
     'a coordinator running kimi must render the kimi character')
   assert.notEqual(coordinatorHtml, avatarSvg(0, { size: 48 }),
     'regression: the coordinator used to be pinned to variant 0 (DeepSeek) whatever the session model was')
+})
+
+test('system notice avatar renders the plugin whale icon with localized labels and never a model portrait', () => {
+  const ui = createSessionHarness()
+  const whale = systemAvatarSvg(32)
+  // 讨论板真实形态是 from/name/role 都为 system；同时覆盖只传 name 或只传 role 的组件调用。
+  for (const props of [
+    { name: 'system', role: 'system' },
+    { name: 'system' },
+    { name: 'runtime-note', role: 'system' },
+  ]) {
+    const avatar = ui.render(ui.components.Avatar, props, true)
+    assert.equal(avatar.type, 'span')
+    assert.match(avatar.props.className, /(^| )agy-avatar agy-avatar-system/, 'system has its own avatar class')
+    assert.equal(avatar.props.title, 'avatar.system')
+    assert.equal(avatar.props['aria-label'], 'avatar.system')
+    assert.equal(avatar.props.dangerouslySetInnerHTML.__html, whale)
+    assert.equal(avatar.props.dangerouslySetInnerHTML.__html.includes('data:image/webp'), false, 'no model portrait bitmap')
+    assert.notEqual(avatar.props.dangerouslySetInnerHTML.__html, avatarSvg('system', { size: 32 }),
+      'the old name-hash MiMo portrait is not used for system notices')
+    assert.notEqual(avatar.props.dangerouslySetInnerHTML.__html, monitorAvatarSvg(32))
+    assert.notEqual(avatar.props.dangerouslySetInnerHTML.__html, userAvatarSvg(32))
+  }
+  // 小尺寸与显式尺寸沿用 user/monitor 的规则（small → 24，显式 size 优先），模型路由不能覆盖系统标志。
+  const small = ui.render(ui.components.Avatar, { name: 'system', role: 'system', small: true }, true)
+  assert.match(small.props.className, /agy-avatar-system small/)
+  assert.equal(small.props.style['--agy-avatar-size'], '24px')
+  assert.equal(small.props.dangerouslySetInnerHTML.__html, systemAvatarSvg(24))
+  const sized = ui.render(ui.components.Avatar, { name: 'system', role: 'system', size: 20, model: 'moma/mimo-7b' }, true)
+  assert.equal(sized.props.dangerouslySetInnerHTML.__html, systemAvatarSvg(20), 'a model never overrides the system whale')
+  assert.equal(sized.props.style.width, '20px')
+  assert.equal(sized.props.style.height, '20px')
+
+  // 讨论板里非成员的系统通知经 DiscussionAvatar 落到静态 Avatar（不是可点子会话按钮），且显示鲸鱼 icon。
+  const discussion = ui.components.DiscussionAvatar({ member: undefined, name: 'system', role: 'system', board: { members: [] } })
+  assert.equal(discussion.type, ui.components.Avatar, 'a system notice is not a child-session button')
+  const rendered = ui.render(discussion.type, discussion.props, true)
+  assert.ok(rendered.props.className.includes('agy-avatar-system'))
+  assert.equal(rendered.props.dangerouslySetInnerHTML.__html, systemAvatarSvg(32))
+  assert.equal(rendered.props.title, 'avatar.system')
+
+  // 中英文字典与圆形容器样式；user/monitor 不被 system 分支影响。
+  assert.ok(source.includes("'avatar.system': `系统通知（由鲸群插件发布）`"))
+  assert.ok(source.includes("'avatar.system': `System notification (posted by Whale Pod)`"))
+  assert.match(source, /\.agy-avatar-user,\.agy-avatar-monitor,\.agy-avatar-system\{[^}]*border-radius:50%[^}]*clip-path:circle\(50% at 50% 50%\)/)
+  assert.equal(ui.render(ui.components.Avatar, { name: 'user', role: 'user' }, true).props.dangerouslySetInnerHTML.__html, userAvatarSvg(32))
+  assert.equal(ui.render(ui.components.Avatar, { name: 'monitor', role: 'monitor' }, true).props.dangerouslySetInnerHTML.__html, monitorAvatarSvg(32))
 })
 
 test('an open confirmation belongs to its round, and the first round after an empty projection sends its ID', async () => {

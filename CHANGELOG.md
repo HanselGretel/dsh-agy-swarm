@@ -4,12 +4,13 @@
 
 ## 1.0.1 · 2026-12-29 · 正式版
 
-**鲸群讨论板／成员页的子智能体头像改在右侧栏打开，不再替换当前主会话。**
+**鲸群讨论板／成员页的子智能体头像改在右侧栏打开，不再替换当前主会话；@system 通知头像改用鲸群插件自己的小鲸鱼标志。**
 
 - **右侧栏打开**：讨论板帖子头像、成员页成员卡与旧版网格头像（以及概览解读助理入口）统一走 `openChildSession` → 宿主的 `subagentchat` 资源（`dsh-resource://subagentchat/session/<child>?parent=<parent>&mode=continuable`，`sidebarRight.openResource`），worker / verifier / auditor / narrator 都在右侧栏打开对应子智能体会话，当前主会话与主视图保持不动；同一子会话再次点击由宿主按 kind + contentId 去重并聚焦已有标签，不重复开标签。协调者 / 监控者 / 用户头像保持静态不可点；未启动或已退出成员的 `aria-disabled` 与提示保持不变。
 - **降级**：宿主没有 `subagentchat` 标签类型或 `openResource` 时沿用既有回退（`uiWorkspace.openSession` 到主视图），不伪造右侧栏成功；运行中子智能体列表原有「在主视图打开」按钮保留。
 - **文案**：头像 tooltip/aria 中英文改为「在右侧栏打开 @{value} 的子智能体对话 / Open @{value}’s subagent chat in the right sidebar」，不再暗示会切走当前会话。
-- **测试与文档**：更新原先把 worker 固定为主视图的断言，新增讨论板 worker / 验收者 / 审计员头像点击走右侧栏且 `openSession` 零调用、协调者与用户头像保持不可点的回归；README、TESTING.md 与 docs/ARCHITECTURE.zh.md 同步；`package.json` / `package-lock.json` 升到 1.0.1。`docs/DETAIL*.md` 未描述头像点击行为，未改动；服务端与派工逻辑未改。
+- **@system 头像**：系统通知（runtime 以 `from='system'` 发布的收尾 / 异常提醒）不再落入按名字哈希的模型立绘（此前是 MiMo）。`Avatar()` 新增 `role === 'system' || name === 'system'` 分支：显示与仓库 `icon.svg` 同源的鲸群小鲸鱼标志（`systemAvatarSvg`，七条路径与配色逐值取自 `icon.svg`，只去掉 DOM id 并整体缩放 0.82 居中留白），圆形容器沿用 user / monitor 的样式，tooltip/aria 为「系统通知（由鲸群插件发布） / System notification (posted by Whale Pod)」，不借用任何模型立绘、不发外部请求。`lib/avatar.js` 与 `lib/client.js` 内嵌区块经 `tools/sync-avatar.mjs` 同步；通用 `avatarSvg('system')` 仍保留原有按名字哈希的兼容语义，特判只在 Avatar 组件层生效。
+- **测试与文档**：更新原先把 worker 固定为主视图的断言，新增讨论板 worker / 验收者 / 审计员头像点击走右侧栏且 `openSession` 零调用、协调者与用户头像保持不可点的回归；`test/avatar.test.mjs` 新增 system 头像与 `icon.svg` 七条路径 / 眼睛逐值一致、无位图 / 无外链、尺寸夹取的回归，`test/client.test.mjs` 新增 Avatar / DiscussionAvatar 对 name/role system 渲染鲸鱼且不受模型路由影响、中英文 tooltip/aria 与圆形容器样式的回归；README、TESTING.md 与 docs/ARCHITECTURE.zh.md 同步；`package.json` / `package-lock.json` 升到 1.0.1。`docs/DETAIL*.md` 未描述头像点击或结构头像行为，未改动；服务端与派工逻辑未改。
 
 ## 1.0.0 · 2026-12-29 · 正式版
 
