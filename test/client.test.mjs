@@ -1842,8 +1842,8 @@ test('structural avatars stay special and route-less members inherit the coordin
   assert.ok(source.includes('const seed = coordinator ? 0 : name'), 'Avatar must pass the raw name so model mapping runs')
   assert.ok(source.includes('h(Avatar, { name: role?.label || worker.name, role: \`worker\`, small: true, model: worker.model })'),
     'settings worker rows preview the avatar of the selected model')
-  assert.equal((source.match(/\.\.\.avatarModelProps\(/g) || []).length, 4,
-    'graph nodes, discussion avatars, evidence cards and running dock must share the effective model resolver')
+  assert.equal((source.match(/\.\.\.avatarModelProps\(/g) || []).length, 6,
+    'graph nodes, discussion avatars, evidence cards, running dock, the assistant card and the overview team card must share the effective model resolver')
   assert.equal((source.match(/\.\.\.modelProps \}/g) || []).length, 2,
     'both discussion branches must pass the resolved model and inheritance marker')
 
@@ -3204,6 +3204,57 @@ test('SessionPage mounts evidence cards on overview and board, and the assistant
   assert.ok(plainElement, 'the slot is mounted for every board')
   assert.equal(ui.render(ui.components.AssistantCard, plainElement.props, true), null,
     'a board without a narrator renders no assistant card content')
+})
+
+// 0.9.73：解读助理头像跟随实际模型，而不是按名字哈希退到 Claude/sonnet 形象。
+test('AssistantCard avatar follows the narrator route model and inherits honestly without a route', () => {
+  const ui = createSessionHarness()
+  const withRoleRoute = (role, model) => {
+    const board = evidenceBoardFixture()
+    board.members = board.members.map(member => member.role === role
+      ? { ...member, route: { provider: 'test', model } } : member)
+    return board
+  }
+  const renderAvatar = board => {
+    const card = ui.render(ui.components.AssistantCard, { board, onOpenSession: () => {} }, true)
+    const avatar = ui.findAll(card, node => node.type === ui.components.Avatar)[0]
+    assert.ok(avatar, 'the assistant card renders an avatar')
+    return { avatar, rendered: ui.render(ui.components.Avatar, avatar.props, true) }
+  }
+
+  const deepseek = 'moma/deepseek-latest-flash'
+  const { avatar, rendered } = renderAvatar(withRoleRoute('narrator', deepseek))
+  assert.equal(avatar.props.model, deepseek, 'the narrator route model reaches the avatar')
+  assert.equal(avatar.props.inherited, false, 'an explicit narrator route is not marked inherited')
+  assert.equal(rendered.props.title, `@assistant · ${deepseek}`, 'the hover title names the selected model')
+  assert.equal(rendered.props['aria-label'], `@assistant · ${deepseek}`, 'the accessible name names the selected model')
+  const expected = avatarSvg('assistant', { size: 32, model: deepseek })
+  assert.equal(rendered.props.dangerouslySetInnerHTML.__html, expected,
+    'the assistant SVG is byte-identical to the deepseek character for that model')
+  const legacySonnet = avatarSvg('assistant', { size: 32 })
+  assert.notEqual(expected, legacySonnet, 'the regression assertion must reject the route-less name-hash character')
+  assert.notEqual(rendered.props.dangerouslySetInnerHTML.__html, legacySonnet,
+    'the assistant card must not render the old Claude/sonnet fallback')
+
+  // 换一个模型，头像随之变化（不只是把模型写进 title）。
+  const kimi = 'moma/kimi-k3.1-pro'
+  const switched = renderAvatar(withRoleRoute('narrator', kimi))
+  assert.equal(switched.avatar.props.model, kimi)
+  assert.notEqual(switched.rendered.props.dangerouslySetInnerHTML.__html, expected,
+    'changing the narrator model changes the rendered character')
+  assert.equal(switched.rendered.props.dangerouslySetInnerHTML.__html, avatarSvg('assistant', { size: 32, model: kimi }))
+  assert.equal(switched.rendered.props.title, `@assistant · ${kimi}`)
+
+  // 旧板没有 narrator.route：诚实地继承协调者模型，并标记 inherited。
+  const legacy = withRoleRoute('coordinator', kimi)
+  const inherited = renderAvatar(legacy)
+  assert.equal(inherited.avatar.props.model, kimi, 'a route-less narrator inherits the coordinator model')
+  assert.equal(inherited.avatar.props.inherited, true, 'the fallback is marked as inherited')
+  assert.equal(inherited.rendered.props.title, '@assistant · avatar.inherited')
+  assert.equal(inherited.rendered.props['aria-label'], '@assistant · avatar.inherited')
+  assert.equal(inherited.rendered.props.dangerouslySetInnerHTML.__html, avatarSvg('assistant', { size: 32, model: kimi }),
+    'the legacy board renders the coordinator model character instead of the name-hash fallback')
+  assert.notEqual(inherited.rendered.props.dangerouslySetInnerHTML.__html, legacySonnet)
 })
 
 test('narrator member and assistant entries open in the right sidebar, fall back to the main session, and workers stay in the main session', () => {
