@@ -2,6 +2,15 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 1.0.1 · 2026-12-29 · 正式版
+
+**鲸群讨论板／成员页的子智能体头像改在右侧栏打开，不再替换当前主会话。**
+
+- **右侧栏打开**：讨论板帖子头像、成员页成员卡与旧版网格头像（以及概览解读助理入口）统一走 `openChildSession` → 宿主的 `subagentchat` 资源（`dsh-resource://subagentchat/session/<child>?parent=<parent>&mode=continuable`，`sidebarRight.openResource`），worker / verifier / auditor / narrator 都在右侧栏打开对应子智能体会话，当前主会话与主视图保持不动；同一子会话再次点击由宿主按 kind + contentId 去重并聚焦已有标签，不重复开标签。协调者 / 监控者 / 用户头像保持静态不可点；未启动或已退出成员的 `aria-disabled` 与提示保持不变。
+- **降级**：宿主没有 `subagentchat` 标签类型或 `openResource` 时沿用既有回退（`uiWorkspace.openSession` 到主视图），不伪造右侧栏成功；运行中子智能体列表原有「在主视图打开」按钮保留。
+- **文案**：头像 tooltip/aria 中英文改为「在右侧栏打开 @{value} 的子智能体对话 / Open @{value}’s subagent chat in the right sidebar」，不再暗示会切走当前会话。
+- **测试与文档**：更新原先把 worker 固定为主视图的断言，新增讨论板 worker / 验收者 / 审计员头像点击走右侧栏且 `openSession` 零调用、协调者与用户头像保持不可点的回归；README、TESTING.md 与 docs/ARCHITECTURE.zh.md 同步；`package.json` / `package-lock.json` 升到 1.0.1。`docs/DETAIL*.md` 未描述头像点击行为，未改动；服务端与派工逻辑未改。
+
 ## 1.0.0 · 2026-12-29 · 正式版
 
 **规则命中不再自动建队：显式 `/swarm` 与 Web 启动也改为只提供候选名单。**

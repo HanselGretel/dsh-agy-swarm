@@ -3257,11 +3257,14 @@ test('AssistantCard avatar follows the narrator route model and inherits honestl
   assert.notEqual(inherited.rendered.props.dangerouslySetInnerHTML.__html, legacySonnet)
 })
 
-test('narrator member and assistant entries open in the right sidebar, fall back to the main session, and workers stay in the main session', () => {
+test('narrator member and assistant entries open in the right sidebar, fall back to the main session, and workers, verifiers and auditors use the sidebar too', () => {
   const board = evidenceBoardFixture()
   // 成员页的卡片会读 member.brief；真实板给 narrator 补了空 brief，这里补齐夹具。
-  board.members = board.members.map(member => member.role === 'narrator' ? { ...member, brief: member.brief ?? '' } : member)
-  const useProjection = key => key === 'agySwarm' ? board : undefined
+  // verifier 夹具没写 started/brief：真实成员只有已启动才能点开头像，成员卡也总会带 brief，补齐后覆盖三类子代理。
+  board.members = board.members.map(member => member.role === 'narrator'
+    ? { ...member, brief: member.brief ?? '' }
+    : member.role === 'verifier' ? { ...member, started: true, brief: member.brief ?? '' } : member)
+  const useProjection = key => key === `agySwarm` ? board : undefined
   const openAssistant = ui => {
     const tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection }, true)
     const assistantCard = ui.findAll(tree, node => node.type === ui.components.AssistantCard)[0]
@@ -3297,7 +3300,7 @@ test('narrator member and assistant entries open in the right sidebar, fall back
   assert.deepEqual(fallbackOpened.map(args => ({ ...args[0] })), [{ parentSessionId: 'session-A', childSessionId: 'm10', mode: 'continuable' }],
     'without openSubagentTab the narrator falls back to the main session')
 
-  // 有 openSubagentTab：narrator 的成员卡头像与助手卡一样走右侧栏；worker 仍走主区。
+  // 有 openSubagentTab：narrator 的成员卡头像与助手卡走右侧栏；worker/verifier/auditor 也一律走右侧栏，不再替换主会话。
   const opened = [], sideOpened = []
   const ui = createSessionHarness(async () => { throw new Error('unused') }, null, { setTimeout, clearTimeout },
     (...args) => opened.push(args), undefined, (...args) => sideOpened.push(args))
@@ -3308,12 +3311,81 @@ test('narrator member and assistant entries open in the right sidebar, fall back
     'the narrator directory avatar opens the right sidebar')
   assert.equal(opened.length, 0, 'the narrator avatar does not replace the main session')
 
-  const workerButton = directoryAvatarButton(ui, 'frontend')
-  assert.equal(workerButton.props['data-member-session'], 'frontend')
-  workerButton.props.onClick()
-  assert.deepEqual(opened.map(args => ({ ...args[0] })), [{ parentSessionId: 'session-A', childSessionId: 'm3', mode: 'continuable' }],
-    'a worker keeps the existing main-session path')
-  assert.equal(sideOpened.length, 1, 'a worker never opens the right sidebar')
+  for (const [name, childSessionId] of [
+    ['frontend', 'm3'],
+    ['verifier-frontend', 'm4'],
+    ['release-check', 'm9'],
+  ]) {
+    const before = sideOpened.length
+    const button = directoryAvatarButton(ui, name)
+    assert.equal(button.props['data-member-session'], name)
+    button.props.onClick()
+    assert.equal(sideOpened.length, before + 1, `${name} opens exactly one child chat`)
+    assert.deepEqual([sideOpened.at(-1)[0], sideOpened.at(-1)[1], { ...sideOpened.at(-1)[2] }], ['session-A', childSessionId, { place: 'side' }],
+      `${name} opens through the right-sidebar bridge`)
+  }
+  assert.equal(opened.length, 0, 'no subagent avatar replaces the main session')
+  assert.equal(sideOpened.length, 4, 'worker, verifier and auditor join the narrator on the sidebar path')
+})
+
+test('clicking a clickable avatar on the discussion board opens the subagent chat in the right sidebar without switching the main session', () => {
+  const board = evidenceBoardFixture()
+  board.members = board.members.map(member => member.role === 'narrator'
+    ? { ...member, brief: member.brief ?? '' }
+    : member.role === 'verifier' ? { ...member, started: true } : member)
+  const opened = [], sideOpened = []
+  const ui = createSessionHarness(async () => ({ config: {} }), null, { setTimeout, clearTimeout },
+    (...args) => opened.push(args), undefined, (...args) => sideOpened.push(args))
+  const useProjection = key => key === `agySwarm` ? board : undefined
+  let tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection }, true)
+  // 切到讨论板（消息页签）；真实 SessionPage 会把 openMemberSession 传给 Timeline。
+  const tabs = ui.findAll(tree, node => Array.isArray(node.props?.items) && node.props.items.some?.(item => item?.id === 'messages'))[0]
+  assert.ok(tabs, 'the messages tab exists')
+  tabs.props.onChange('messages')
+  tree = ui.render(ui.components.SessionPage, { sessionId: 'session-A', useProjection })
+  const timeline = ui.findAll(tree, node => node.props?.board === board && Array.isArray(node.props?.posts)
+    && typeof node.props?.onOpenSession === 'function')[0]
+  assert.ok(timeline, 'the discussion board renders with the shared open handler')
+  const postButton = postNo => {
+    const postsTree = ui.render(timeline.type, timeline.props, true)
+    const post = ui.findAll(postsTree, node => node.props?.post?.no === postNo && typeof node.props?.onOpenSession === 'function')[0]
+    assert.ok(post, `post #${postNo} renders`)
+    const cardTree = ui.render(post.type, post.props, true)
+    const avatar = ui.findAll(cardTree, node => node.type === ui.components.DiscussionAvatar)[0]
+    assert.ok(avatar, `post #${postNo} renders an avatar`)
+    return avatar.type(avatar.props)
+  }
+
+  for (const [postNo, name, childSessionId] of [
+    [3, 'frontend', 'm3'],
+    [4, 'verifier-frontend', 'm4'],
+    [6, 'release-check', 'm9'],
+  ]) {
+    const before = sideOpened.length
+    const button = postButton(postNo)
+    assert.equal(button.type, 'button', `${name} has a clickable discussion avatar`)
+    assert.equal(button.props['data-member-session'], name)
+    assert.equal(button.props['aria-disabled'], false)
+    assert.equal(button.props.title, 'member.session.open', 'the tooltip names the right-sidebar action')
+    assert.equal(button.props['aria-label'], 'member.session.open')
+    button.props.onClick()
+    assert.equal(sideOpened.length, before + 1, `post #${postNo} opens exactly one subagent chat`)
+    assert.deepEqual([sideOpened.at(-1)[0], sideOpened.at(-1)[1], { ...sideOpened.at(-1)[2] }], ['session-A', childSessionId, { place: 'side' }],
+      `post #${postNo} opens ${name} through the right-sidebar bridge`)
+  }
+  assert.equal(opened.length, 0, 'the discussion board never switches the current main session')
+
+  // 协调者与用户头像保持非可点：仍然渲染静态 Avatar，而不是按钮。
+  for (const postNo of [1, 2]) {
+    const expanded = postButton(postNo)
+    assert.notEqual(expanded.type, 'button', `post #${postNo} keeps a static avatar`)
+    assert.equal(expanded.props.onClick, undefined)
+  }
+  assert.equal(sideOpened.length, 3, 'static avatars never emit an open call')
+  assert.equal(opened.length, 0)
+  // 文案不再只写「打开对话」：中英文都明确在右侧栏打开，不会暗示切走当前会话。
+  assert.ok(source.includes("'member.session.open': `在右侧栏打开 @{value} 的子智能体对话`"))
+  assert.ok(source.includes("'member.session.open': `Open @{value}’s subagent chat in the right sidebar`"))
 })
 
 test('boardStats and the settings narrator switch keep the narrator out of delivery accounting', async () => {

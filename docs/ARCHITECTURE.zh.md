@@ -94,6 +94,7 @@ Client 在 `apply()` 中注册以下 slot：
 - RC 的 `conversation.session.header.actions.subagent.footer` 与 Alpha 的 `conversation.session.panel.section`：紧凑 LivePanel；
 - `conversation.chat.commandview`：`/swarm` 命令结果视图；
 - `conversation.input.model.options`：每会话「启用鲸群协作」开关。
+- 子智能体对话入口：讨论板与成员页头像、概览解读助理走同一个 `openChildSession` → `openSubagentTab`，通过宿主的 `dsh-resource://subagentchat/session/<child>?parent=<parent>&mode=continuable` 资源调用 `sidebarRight.openResource(address, { kind: 'subagentchat' })` 在右侧栏打开，不切换当前主会话；宿主按 kind + contentId 去重并聚焦已有标签。worker / verifier / auditor / narrator 共用这条地址；运行中子智能体列表同样默认走右侧栏，并保留单独的「在主视图打开」按钮。宿主没有 `subagentchat` 标签类型或 `openResource` 时回退 `uiWorkspace.openSession` 到主视图。
 
 Client 只通过 `ctx.remote.$mount()` 调 Host，不直接 import Harness Client 组件包。
 
