@@ -1165,7 +1165,7 @@ test('the manual command path only proposes and still hands the objective over w
   const f = fixture(t, undefined, 60_000, false)
   const result = await f.rt.startConfigured(f.root, 'please fix the parser', [], autoConfig, new AbortController().signal, 'followup')
   assert.equal(result.mode, 'propose')
-  // 0.9.74：显式 /swarm 命中规则也只提案，不创建/启动任何 worker。
+  // 1.0.0：显式 /swarm 命中规则也只提案，不创建/启动任何 worker。
   assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
   assert.deepEqual(f.starts, [], 'a manual rule match must not activate any worker')
   const proposal = f.read().posts.find(post => post.from === 'coordinator' && post.kind === 'post')

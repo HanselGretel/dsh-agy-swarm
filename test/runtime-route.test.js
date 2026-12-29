@@ -89,7 +89,7 @@ test('the manual followup path only proposes and hands the roster to the coordin
     ] },
   ] })
   assert.equal(result.mode, 'propose')
-  // 0.9.74：显式 /swarm 命中规则不再自动建队——没有 worker/verifier 成员，也不激活任何人。
+  // 1.0.0：显式 /swarm 命中规则不再自动建队——没有 worker/verifier 成员，也不激活任何人。
   assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
   assert.deepEqual(f.starts, [], 'a proposal must not activate anyone')
   // 候选名单仍要写清成员、显式路由与继承情况，协调者才能照抄或调整。
@@ -121,7 +121,7 @@ test('a matched rule still preflights the configured verifierRoute but only prop
   const f = routeFixture(t, { config })
   const result = await f.rt.startConfigured(f.root, 'Fix API', [], config)
   assert.equal(result.mode, 'propose')
-  // 0.9.74：只提案，不创建 worker/verifier，也不启动任何子会话；配置默认路由的校验不跳过。
+  // 1.0.0：只提案，不创建 worker/verifier，也不启动任何子会话；配置默认路由的校验不跳过。
   assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
   assert.deepEqual(f.starts, [])
   assert.ok(f.resolvedRoutes.some(route => JSON.stringify(route) === JSON.stringify(verifierRoute)),

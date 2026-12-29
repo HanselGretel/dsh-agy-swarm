@@ -163,7 +163,7 @@ test('preview keeps the rule plan while the actual start only posts that roster 
 
   const actual = await fixture.rt.startConfigured(fixture.root, 'Fix API', [], config)
   assert.equal(actual.mode, 'propose')
-  // 0.9.74：规则命中只提案——预览里的 worker/verifier 仍是候选规划，但实际不创建、不启动任何人。
+  // 1.0.0：规则命中只提案——预览里的 worker/verifier 仍是候选规划，但实际不创建、不启动任何人。
   assert.deepEqual(preview.members.map(member => member.name), ['coordinator', 'monitor', 'verifier', 'override', 'inherited'])
   assert.equal(publicMembers(preview.members.filter(member => ['worker', 'verifier'].includes(member.role))).length, 3)
   assert.equal(actual.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)

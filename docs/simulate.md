@@ -1,6 +1,6 @@
 # 鲸群组队预演（R8）
 
-`tools/simulate-team.mjs` 在不启动 DSH Host、不激活子 agent、不查询模型目录、不访问网络的前提下，预演一条用户任务会命中哪些规则，以及规则候选名单会规划哪些成员。0.9.74 起规则命中只提案、不自动建队，因此预演里的 `members` 是候选规划，不是实际创建的成员。
+`tools/simulate-team.mjs` 在不启动 DSH Host、不激活子 agent、不查询模型目录、不访问网络的前提下，预演一条用户任务会命中哪些规则，以及规则候选名单会规划哪些成员。1.0.0 起规则命中只提案、不自动建队，因此预演里的 `members` 是候选规划，不是实际创建的成员。
 
 预演直接调用生产代码的 `resolveAutoAssignment()`、`openBoard()` 和 `plan()`；没有另写关键词匹配、verifier 分配或路由继承算法。输出会去掉运行时才需要的随机 UUID 和时间戳，因此同一配置、任务与协调者路由的 JSON 可重复比较。
 
@@ -161,6 +161,6 @@ DSH_RUNTIME_ENTRY=/path/to/extracted/node_modules/@deepseek-ai/dsh/lib/bin.js no
 DSH_RUNTIME_ENTRY=/path/to/extracted/node_modules/@deepseek-ai/dsh/lib/bin.js npm test
 ```
 
-`test/simulate.test.mjs` 覆盖：YAML/JSON 与 profile 条目读取、稳定 JSON、未命中与关闭自动组队、worker/协调者黑名单校验透传、超限成员呈现，以及生产规划一致性断言——同一配置和任务下，预演仍用 `plan()` 给出候选成员名/角色/路由，而真实 `SwarmRuntime.startConfigured()` 在 0.9.74 只返回 `propose`、贴出候选名单且不创建/启动任何 worker；显式非黑名单 worker 与继承 worker 两类黑名单协调者路径也与运行时同样拒绝，且 board/模型校验/激活均为 0。测试还确认正常预演阶段的 `listModels`、`resolveCallConfig` 和 `startActivation` 调用次数均为 0。
+`test/simulate.test.mjs` 覆盖：YAML/JSON 与 profile 条目读取、稳定 JSON、未命中与关闭自动组队、worker/协调者黑名单校验透传、超限成员呈现，以及生产规划一致性断言——同一配置和任务下，预演仍用 `plan()` 给出候选成员名/角色/路由，而真实 `SwarmRuntime.startConfigured()` 在 1.0.0 只返回 `propose`、贴出候选名单且不创建/启动任何 worker；显式非黑名单 worker 与继承 worker 两类黑名单协调者路径也与运行时同样拒绝，且 board/模型校验/激活均为 0。测试还确认正常预演阶段的 `listModels`、`resolveCallConfig` 和 `startActivation` 调用次数均为 0。
 
 已知限制：预演展示的是规则候选规划，不预测协调者后续如何调整 `swarm_assign`、并发排队、worker 暂停、移除成员或运行时模型故障。

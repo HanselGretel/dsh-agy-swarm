@@ -7,7 +7,7 @@
  * questions and short confirmations such as 「继续」「好的」. Starting reuses
  * `SwarmRuntime.startConfigured`, which keeps `/swarm <task>`, Web start, rule
  * matching, route validation and the coordinator guidance on one path. Since
- * 0.9.74 a matching rule only posts a candidate roster on every entry; no
+ * 1.0.0 a matching rule only posts a candidate roster on every entry; no
  * worker is created or started until the coordinator calls `swarm_assign`.
  */
 

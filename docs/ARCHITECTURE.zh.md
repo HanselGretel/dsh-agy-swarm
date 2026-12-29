@@ -176,13 +176,13 @@ SwarmRuntime.startConfigured
   → resolveAutoAssignment(config, objective)   // 0.9.73：问句不再降级，与 /swarm 同一匹配路径
   → 校验所有不同的显式 provider/model/reasoningEffort
   → openBoard（ coordinator + monitor，配置 narrator 时加 narrator ）
-  → 有命中（0.9.74 起任何入口）：只贴 proposalText 候选名单，不创建/启动 worker/verifier/auditor（mode='propose'）
+  → 有命中（1.0.0 起任何入口）：只贴 proposalText 候选名单，不创建/启动 worker/verifier/auditor（mode='propose'）
   → 无命中或 autoAssign=false：只开 coordinator + monitor 空板
   → publish() / deliver()
   → followup（显式 /swarm / Web 启动）：给协调者注入带目标与候选名单的插件 notice；prompt（自动路径）：说明写入 roundNotes 随系统提示下发（绝不插入 user 消息）
 ```
 
-无规则命中或 `autoAssign:false` 时走 coordinator-only：先建立 coordinator + monitor（配置 narrator 时加入 narrator），再由协调者调用 `swarm_assign`。自动路径（`delivery='prompt'`）的 roundNote 明确要求：没有规则命中，但鲸群模式下本条消息必须由 worker 处理，协调者必须立即用 `swarm_assign` 派至少一个 worker，即使简单问题/小任务也不得自己回答或动手；显式 `/swarm` / Web 启动未命中时的 guidance 同样要求 `swarm_assign`。0.9.74 起规则命中在任何入口都只贴候选名单、不建成员：`proposalText` 明确要求协调者本回合用 `swarm_assign` 派至少一个 worker（可调整候选、brief、owns、acceptance），不得以「简单问题/一个人更快」为由跳过派工；路由预检（规则里的显式 worker 路由、配置的 `verifierRoute`/`auditorRoute` 与 `narratorRoute`）仍在开板前执行，非法/未授权路由不会留下活动 board 或候选帖。因此「已启动」不等于「已创建 worker」，必须查看成员目录确认；`swarm_assign` 是唯一创建/派发 worker 的入口。
+无规则命中或 `autoAssign:false` 时走 coordinator-only：先建立 coordinator + monitor（配置 narrator 时加入 narrator），再由协调者调用 `swarm_assign`。自动路径（`delivery='prompt'`）的 roundNote 明确要求：没有规则命中，但鲸群模式下本条消息必须由 worker 处理，协调者必须立即用 `swarm_assign` 派至少一个 worker，即使简单问题/小任务也不得自己回答或动手；显式 `/swarm` / Web 启动未命中时的 guidance 同样要求 `swarm_assign`。1.0.0 起规则命中在任何入口都只贴候选名单、不建成员：`proposalText` 明确要求协调者本回合用 `swarm_assign` 派至少一个 worker（可调整候选、brief、owns、acceptance），不得以「简单问题/一个人更快」为由跳过派工；路由预检（规则里的显式 worker 路由、配置的 `verifierRoute`/`auditorRoute` 与 `narratorRoute`）仍在开板前执行，非法/未授权路由不会留下活动 board 或候选帖。因此「已启动」不等于「已创建 worker」，必须查看成员目录确认；`swarm_assign` 是唯一创建/派发 worker 的入口。
 
 匹配规则按显示顺序筛选 `enabled` 项；`any` 要求任一词、`all` 要求全部词被目标文本包含。多条命中规则的 worker 取并集；`taskTypes` 和 `role` 只用于设置页选择恢复，不参与 Host 匹配。配置中的 worker 别名全局唯一，避免并集冲突。
 

@@ -358,7 +358,7 @@ export class SwarmRuntime {
     const previous = this.board(root)
     const initialPolicy = this.policy()
     // 0.9.73：自动路径与显式 /swarm 走同一条匹配路径，问句不再降级为 followup。
-    // 0.9.74：规则命中时任何入口都只提案，delivery 只决定交接方式（系统提示 / followup）。
+    // 1.0.0：规则命中时任何入口都只提案，delivery 只决定交接方式（系统提示 / followup）。
     const assignment = resolveAutoAssignment(config, objective)
     // Both automatic and coordinator-only followup paths inherit the root route.
     assertRouteAllowed(root.model.current(), assignment.config.blockedModels ?? [])
@@ -400,7 +400,7 @@ export class SwarmRuntime {
     assertRouteAllowed(root.model.current(), policy.blockedModels ?? [])
     for (const route of routes.values()) this.assertRouteAuthorized(root, route)
     // open checks round ownership once and invokes prepare synchronously before its first append.
-    // 0.9.74：规则命中不再有「自动建队」例外——自动开关、显式 /swarm 命令与 Web 启动都只
+    // 1.0.0：规则命中不再有「自动建队」例外——自动开关、显式 /swarm 命令与 Web 启动都只
     // 提案、不建成员：规则只会匹配关键词，看不出「一个人更快」。预检流程（路由校验、取消、
     // 换轮）保持不变，最后「落成员」这一步换成「落一份候选名单」，由协调者本回合用
     // swarm_assign 派工。delivery 仍决定交接方式：prompt 走系统提示 roundNote（自动轮次绝不
