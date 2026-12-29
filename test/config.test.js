@@ -104,17 +104,48 @@ test('短拉丁关键词按词边界匹配，不再命中更长的英文单词',
 
 // 0.9.73：自动路径与显式 /swarm 同一条匹配路径，问句不再降级；问句与陈述句一样按关键词匹配。
 test('问句与普通任务同一路径，关键词命中时规则正常匹配', () => {
-  const config = { rules: [rule('fe', { keywords: ['前端', '设置页'], workers: [worker('fe-worker')] })] }
+  const config = { rules: [rule('fe', { name: '前端', keywords: ['前端', '设置页'], workers: [worker('fe-worker')] })] }
   const question = '能让 M4 审视下研发控制台的前端内容吗'
   const explicit = '能不能把设置页重做一下？'
   const statement = '把前端页面的间距统一一下'
-  for (const text of [question, explicit, statement]) {
-    const assignment = resolveAutoAssignment(config, text)
-    assert.equal(assignment.mode, 'auto', `${text} must match the rule`)
-    assert.deepEqual(assignment.workers.map(item => item.name), ['fe-worker'])
-  }
+
+  // 旧路径（问句降级）已经移除：以「吗」结尾的问句仍正常命中规则。
+  const fromQuestion = resolveAutoAssignment(config, question)
+  assert.equal(fromQuestion.mode, 'auto', 'a 吗-question must match the rule instead of being downgraded')
+  assert.deepEqual(fromQuestion.workers.map(item => item.name), ['fe-worker'], 'the question must carry the rule workers')
+  assert.deepEqual(fromQuestion.rules.map(item => item.id), ['fe'], 'the question must report the matched rule')
+  assert.deepEqual(fromQuestion.workers[0].route, { provider: 'test', model: 'base' }, 'the matched worker keeps its configured route')
+
+  // 以问号结尾的显式问句同样命中。
+  const fromExplicit = resolveAutoAssignment(config, explicit)
+  assert.equal(fromExplicit.mode, 'auto', 'a ?-question must match the rule')
+  assert.deepEqual(fromExplicit.workers.map(item => item.name), ['fe-worker'], 'the ?-question must carry the rule workers')
+  assert.deepEqual(fromExplicit.rules.map(item => item.id), ['fe'], 'the ?-question must report the matched rule')
+
+  // 陈述句与问句同一路径。
+  const fromStatement = resolveAutoAssignment(config, statement)
+  assert.equal(fromStatement.mode, 'auto', 'a statement must keep matching the rule')
+  assert.deepEqual(fromStatement.workers.map(item => item.name), ['fe-worker'], 'the statement must carry the rule workers')
+
+  // 旧调用方即使仍传 downgradeQuestions 选项，问句也不再被降级（问句与普通任务同一路径）。
+  assert.equal(resolveAutoAssignment(config, question, { downgradeQuestions: true }).mode, 'auto',
+    'legacy downgradeQuestions option must not downgrade a 吗-question')
+  assert.equal(resolveAutoAssignment(config, explicit, { downgradeQuestions: true }).mode, 'auto',
+    'legacy downgradeQuestions option must not downgrade a ?-question')
+
   // 不带规则关键词的问句同样没有命中，与普通陈述句一致，不因「是问句」被特殊降级。
-  assert.equal(resolveAutoAssignment(config, '今天天气怎么样？').mode, 'followup')
+  const unmatchedQuestion = resolveAutoAssignment(config, '今天天气怎么样？')
+  assert.equal(unmatchedQuestion.mode, 'followup', 'a question without rule keywords is unmatched')
+  assert.deepEqual(unmatchedQuestion.workers, [], 'an unmatched question proposes no workers')
+  assert.deepEqual(unmatchedQuestion.rules, [], 'an unmatched question matches no rules')
+  const unmatchedStatement = resolveAutoAssignment(config, '今天天气不错')
+  assert.equal(unmatchedStatement.mode, 'followup', 'an unmatched statement takes the same path as an unmatched question')
+
+  // autoAssign=false 时即使关键词命中也不自动匹配（协调者-only 路径）。
+  const disabled = resolveAutoAssignment({ ...config, autoAssign: false }, question)
+  assert.equal(disabled.mode, 'followup', 'autoAssign=false must not match rules even for a question')
+  assert.deepEqual(disabled.workers, [], 'autoAssign=false must return no workers')
+
   assert.equal(looksLikeQuestion('这样行吗'), true)
   assert.equal(looksLikeQuestion('Is this done?'), true)
   assert.equal(looksLikeQuestion('修一下前端'), false)
