@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { LIVE_WINDOW_MS, boardIsLive, looksLikeConfirmation, objectiveOf } from '../src/auto.js'
+import { LIVE_WINDOW_MS, SwarmAutoStart, boardIsLive, objectiveOf } from '../src/auto.js'
 
 const NOW = Date.parse('2026-12-10T12:00:00Z')
 const board = (overrides = {}) => ({
@@ -47,19 +47,71 @@ test('objectiveOf only accepts direct human prompts', () => {
   assert.equal(objectiveOf(undefined), '')
 })
 
-// 真机回归：22 个板里有 15 个是「继续」「重启了」「我发了」这类一句话开的，一个 worker 都没派。
-test('一句话确认不再新开一轮，真正的短任务仍然开', () => {
-  for (const text of ['继续', '对', '做', '发', '重启了', '我重启了', '已经重启', '我发了', '好的。', '知道了！']) {
-    assert.equal(looksLikeConfirmation(text), true, `${text} must be treated as a confirmation`)
+function autoHarness(t, { board = null, enabled = true } = {}) {
+  const calls = []
+  const root = { id: 'root', session: { header: { id: 'root' } } }
+  const agents = new Map([[root.id, root]])
+  const rt = {
+    closed: false, quietMs: 60_000,
+    ctx: { agents: { get: id => agents.get(id) }, logger: { warn() {} }, subagents: { rootOf: agent => agent } },
+    board: () => board,
+    busy: () => false,
+    startConfigured(agent, objective, attachments, config, signal, delivery, canStart) {
+      calls.push({ objective, attachments, delivery, allowed: canStart() })
+      return Promise.resolve({ board: { id: 'b1' }, mode: 'propose' })
+    },
+    noteAutoFailure() {},
   }
-  // 前缀相似的短任务不能被误判成确认。
-  for (const text of ['对账单做一下', '修一下登录页', '发版到 npm', '继续做设置页']) {
-    assert.equal(looksLikeConfirmation(text), false, `${text} is a task, not a confirmation`)
+  const auto = new SwarmAutoStart({ rt, mode: { enabled: () => enabled }, config: () => ({ rules: [] }) })
+  return { auto, root, rt, calls }
+}
+const userText = text => ({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
+
+// 0.9.73：模式开启后每条直接文本消息都等价 /swarm——短确认与问句都不再跳过。
+test('every direct text message starts a round in mode, including confirmations and questions', async t => {
+  for (const text of ['继续', '好的', '知道了！', '今天这个 API 为什么报错？', '这个 API 改好了吗']) {
+    const f = autoHarness(t)
+    await f.auto.maybeStart(f.root, userText(text))
+    assert.deepEqual(f.calls.map(call => call.objective), [text], `${text} must open a round`)
+    assert.equal(f.calls[0].delivery, 'prompt', '自动路径把说明放在系统提示里，不插合成 user 消息')
+    assert.deepEqual(f.calls[0].attachments, [], '自动路径不携带附件')
+    assert.equal(f.calls[0].allowed, true)
   }
-  // 太长的句子即使以确认词开头也不算（16 字上限）。
-  assert.equal(looksLikeConfirmation('继续把设置页里的保存条和黑名单选择器都收尾'), false)
-  assert.equal(looksLikeConfirmation(''), false)
-  assert.equal(looksLikeConfirmation(undefined), false)
+})
+
+test('auto start keeps skipping non-user, empty, manual, disabled and over-limit input', async t => {
+  const f = autoHarness(t)
+  await f.auto.maybeStart(f.root, { source: { kind: 'agy-swarm' }, content: [{ type: 'text', text: '继续' }] })
+  await f.auto.maybeStart(f.root, userText('   '))
+  await f.auto.maybeStart(f.root, userText('/swarm 修一下'))
+  await f.auto.maybeStart(f.root, userText('x'.repeat(50_001)))
+  assert.deepEqual(f.calls, [])
+  const off = autoHarness(t, { enabled: false })
+  await off.auto.maybeStart(off.root, userText('继续'))
+  assert.deepEqual(off.calls, [], 'a disabled Session never auto-starts')
+  const sub = autoHarness(t)
+  const child = { id: 'child', session: { header: { origin: 'subagent', parentSession: 'root' } } }
+  sub.rt.ctx.agents.get = id => id === 'child' ? child : id === 'root' ? sub.root : undefined
+  sub.rt.ctx.subagents.rootOf = () => sub.root
+  await sub.auto.maybeStart(child, userText('继续'))
+  assert.deepEqual(sub.calls, [], 'a subagent session never opens its own round')
+})
+
+test('a live board reuses the existing round instead of opening a new one', async t => {
+  const live = { id: 'b1', phase: 'active',
+    members: [
+      { id: 'c', role: 'coordinator', state: 'working' },
+      { id: 'w', role: 'worker', state: 'working' },
+    ], posts: [] }
+  const f = autoHarness(t, { board: live })
+  await f.auto.maybeStart(f.root, userText('继续'))
+  assert.deepEqual(f.calls, [], 'a second message while the round is live opens nothing')
+  const fresh = autoHarness(t, { board: { ...live, members: [
+    { id: 'c', role: 'coordinator', state: 'working' },
+    { id: 'w', role: 'worker', state: 'waiting' },
+  ], posts: [{ no: 1, at: new Date(Date.now() - LIVE_WINDOW_MS - 1_000).toISOString() }] } })
+  await fresh.auto.maybeStart(fresh.root, userText('继续'))
+  assert.deepEqual(fresh.calls.map(call => call.objective), ['继续'], 'an idle round yields to the next message')
 })
 
 // 0.9.34：规则模板的 worker 结构上就没有 acceptance/owns（config.js 的 normalizeWorker 没这两个字段），

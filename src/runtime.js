@@ -40,12 +40,12 @@ export function bareNotice(workers) {
 }
 
 /**
- * 规则命中后的候选名单文本（自动建队改「先提案」用）。
+ * 规则命中后的候选名单文本（自动路径只提案，不自动建队）。
  *
- * 规则只会做关键词匹配，看不出「这是个问句」「这件事一个人更快」。真机实测（kimi 那个
- * session 的 22 个板）38 人次派工里 23 人次没有任何产出，最典型的是「你没提交git和发
- * confluence 吗？」派出了整套 5 人 max effort 团队。所以规则现在只提供名单，派不派由
- * 协调者在同一回合里决定——它看得到完整上下文。
+ * 规则只会做关键词匹配，看不出「这件事一个人更快」或该如何拆解；所以自动路径只把
+ * 候选名单贴到板上，由协调者在同一回合里决定怎么派。但鲸群模式下每条消息都必须由
+ * worker 处理：候选只是建议，协调者必须用 swarm_assign 派至少一个 worker，即使是
+ * 简单问题/小任务也不得自己回答或动手。
  */
 export function proposalText(assignment, defaultRoute) {
   const rules = assignment.rules.map(rule => rule.name).join(', ')
@@ -60,10 +60,16 @@ export function proposalText(assignment, defaultRoute) {
   return `Staffing rule "${rules}" matched. This round was NOT staffed automatically — decide in this turn.\n`
     + `Candidate roster (${assignment.workers.length}); briefs come from role templates and carry no owns/acceptance:\n`
     + roster.join('\n')
-    + '\nAssign them with swarm_assign (add owns and acceptance, adjust the briefs) only when the work really needs '
-    + 'parallel members with separately deliverable artifacts. For a question, a status update, or work that is faster '
-    + 'on your own, do not staff anyone — just finish it.'
+    + '\nThis candidate roster is only a suggestion. Whale Pod mode is on, so this message must be handled by a worker: '
+    + 'use swarm_assign in this turn to staff at least one worker for it — even when it is a simple question, a status '
+    + 'update, or a small task, do not answer it yourself and do not do the work yourself. Adjust the candidates, '
+    + 'briefs, owns and acceptance as needed; staffing the round is required.'
 }
+
+/** 自动路径未命中规则（或 autoAssign=false）时下发给协调者的强制派工说明。 */
+export const NO_MATCH_NOTE = 'No staffing rule matched the original request. Whale Pod mode is on, so this message must '
+  + 'still be handled by a worker: use swarm_assign now to staff at least one worker for it — even when it is a simple '
+  + 'question, a status update, or a small task, do not answer it yourself and do not do the work yourself.'
 
 export function guidance(objective, instruction) {
   const goal = String(objective ?? '').replace(/^\s*\/(?:swarm|鲸群)(?=\s|$)[ \t]*/i, '').trim()
@@ -329,7 +335,7 @@ export class SwarmRuntime {
     const board = this.open(root, objective)
     try {
       if (delivery === 'prompt') {
-        this.roundNotes.set(board.id, 'No staffing rule matched the original request.')
+        this.roundNotes.set(board.id, NO_MATCH_NOTE)
       } else {
         root.followup(createUserMessage({ source: GUIDANCE_SOURCE,
           content: [...attachments, ...blocks(guidance(objective, 'Coordinate this objective using swarm_assign.'))] }))
@@ -350,9 +356,8 @@ export class SwarmRuntime {
     if (!canStart()) throw new Error('Automatic staffing has been turned off.')
     const previous = this.board(root)
     const initialPolicy = this.policy()
-    // 自动建队（delivery === 'prompt'，来自 SwarmAutoStart）把问句降级为 followup：
-    // 关键词看不出「这是个问句」，协调者看得出。显式 /swarm 不走这条降级。
-    const assignment = resolveAutoAssignment(config, objective, { downgradeQuestions: delivery === 'prompt' })
+    // 0.9.73：自动路径与显式 /swarm 走同一条匹配路径，问句不再降级为 followup。
+    const assignment = resolveAutoAssignment(config, objective)
     // Both automatic and coordinator-only followup paths inherit the root route.
     assertRouteAllowed(root.model.current(), assignment.config.blockedModels ?? [])
     // The narrator is added by open() from the live policy. A configured narratorRoute is an
@@ -368,7 +373,7 @@ export class SwarmRuntime {
       const route = worker.route
       return [JSON.stringify([route.provider, route.model, route.reasoningEffort]), route]
     }))
-    // 提案阶段（delivery: 'prompt'）不创建成员，因此只预检会被实际采用的配置默认路由。
+    // 自动路径只提案、不创建成员，因此只预检会被实际采用的配置默认路由。
     const createsMembers = delivery !== 'prompt'
     for (const route of [
       ...(createsMembers && roleRoutes.verifierRoute ? [roleRoutes.verifierRoute] : []),
@@ -393,9 +398,9 @@ export class SwarmRuntime {
     assertRouteAllowed(root.model.current(), policy.blockedModels ?? [])
     for (const route of routes.values()) this.assertRouteAuthorized(root, route)
     // open checks round ownership once and invokes prepare synchronously before its first append.
-    // 自动建队（delivery === 'prompt'）只提案、不建成员：规则只会匹配关键词，看不出
-    // 「这是个问句」「一个人更快」。预检流程（路由校验、取消、容量、换轮）保持不变，
-    // 只有最后「落成员」这一步换成了「落一份候选名单」。
+    // 自动路径（delivery === 'prompt'）只提案、不建成员：规则只会匹配关键词，看不出
+    // 「一个人更快」。预检流程（路由校验、取消、容量、换轮）保持不变，最后「落成员」
+    // 这一步换成「落一份候选名单」，由协调者本回合用 swarm_assign 派工。
     const proposing = delivery === 'prompt'
     let delta
     const board = this.open(root, objective, candidate => {

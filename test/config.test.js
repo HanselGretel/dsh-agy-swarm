@@ -102,19 +102,19 @@ test('短拉丁关键词按词边界匹配，不再命中更长的英文单词',
   assert.equal(resolveAutoAssignment(fe, 'frontend-ui 的间距').mode, 'auto')
 })
 
-// 自动建队（delivery === 'prompt'）把问句降级为 followup：关键词看不出「这是个问句」。
-test('问句在自动建队路径下降级为 followup，显式 /swarm 不受影响', () => {
+// 0.9.73：自动路径与显式 /swarm 同一条匹配路径，问句不再降级；问句与陈述句一样按关键词匹配。
+test('问句与普通任务同一路径，关键词命中时规则正常匹配', () => {
   const config = { rules: [rule('fe', { keywords: ['前端', '设置页'], workers: [worker('fe-worker')] })] }
   const question = '能让 M4 审视下研发控制台的前端内容吗'
   const explicit = '能不能把设置页重做一下？'
-  // 自动路径：降级，不派工。
-  assert.equal(resolveAutoAssignment(config, question, { downgradeQuestions: true }).mode, 'followup')
-  assert.deepEqual(resolveAutoAssignment(config, explicit, { downgradeQuestions: true }).workers, [])
-  // 显式 /swarm 是用户的明确意图，保持原样。
-  assert.equal(resolveAutoAssignment(config, question).mode, 'auto')
-  assert.equal(resolveAutoAssignment(config, explicit).mode, 'auto')
-  // 陈述句说明不是问句，照常派工。
-  assert.equal(resolveAutoAssignment(config, '把前端页面的间距统一一下', { downgradeQuestions: true }).mode, 'auto')
+  const statement = '把前端页面的间距统一一下'
+  for (const text of [question, explicit, statement]) {
+    const assignment = resolveAutoAssignment(config, text)
+    assert.equal(assignment.mode, 'auto', `${text} must match the rule`)
+    assert.deepEqual(assignment.workers.map(item => item.name), ['fe-worker'])
+  }
+  // 不带规则关键词的问句同样没有命中，与普通陈述句一致，不因「是问句」被特殊降级。
+  assert.equal(resolveAutoAssignment(config, '今天天气怎么样？').mode, 'followup')
   assert.equal(looksLikeQuestion('这样行吗'), true)
   assert.equal(looksLikeQuestion('Is this done?'), true)
   assert.equal(looksLikeQuestion('修一下前端'), false)

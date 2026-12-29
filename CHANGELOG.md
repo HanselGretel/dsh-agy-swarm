@@ -2,6 +2,15 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 0.9.73 · 2026-12-29 · 正式版
+
+**解读助理头像按所选模型显示；鲸群开关开启后每条直接消息都进入鲸群流程；协调者只分配、不亲自动手。**
+
+- **解读助理头像**：概览等处的解读助理头像按成员实际路由（配置的 `narratorRoute` 或继承协调者回退）选择模型形象，不再退到 Claude/固定形象。
+- **鲸群常驻开关 = 每条直接消息都等同 `/swarm`**：去掉短确认（「继续」「好的」等）跳过与自动路径的问句降级（问号/吗/呢）；无活跃轮次时提问、短回复都会开班并参与规则匹配。自动路径命中规则仍只**提案**——把候选名单贴到板上（`result.mode = 'propose'`），不自动创建或启动 worker；`proposalText` 与 `roundNote` 明确要求协调者当回合用 `swarm_assign` 派至少一个 worker，即使简单问题/小任务也不得自己回答或动手，可调整候选、brief、owns 与 acceptance。未命中或 `autoAssign: false` 时仍开班（协调者 + 监控者），`roundNote` 写明本条消息必须由 worker 处理、必须立即 `swarm_assign`。自动轮次仍不插入合成 user 消息；活跃轮次复用现有 board；关闭开关只影响后续消息。
+- **协调者只分配、不亲自动手**：`coordinatorPolicy` 与 mode 系统提示明确每条直接用户请求——无论简单提问、查资料/状态、小改动还是短追问——都必须先通过 `swarm_assign` 交给 worker；协调者不得凭自己的知识直接回答实质问题，也不得自己读文件/搜索/写代码/改文件/跑命令/跑测试来代替 worker；可以读板/报告、判断证据、拆解派工、协调、汇报解释，以及按协议落地已验证的提交/合并/发布/安装（保留无独立 verifier 时合并线冒烟自验的窄例外）。工具层守卫：active board 的协调者在尚无 retained worker/auditor 时只允许 `swarm_*`/`timeline_*` 与少量元工具（`ask_user_question`/`present`/`list_subagent_models`/`list_agents`/goal 工具），其余调用一律拒绝并指引先 `swarm_assign`；有 worker 后仍拒绝 `write`/`edit`/`apply_patch`，shell 保留给落地/提交/发布；worker/verifier/auditor/narrator 不受影响。
+- **测试与文档**：新增/更新开关触发、提案与强制派工、问句匹配、提示词与协调者守卫回归；README、TESTING.md 与 docs/ARCHITECTURE.zh.md 同步；`package.json` / `package-lock.json` 升到 0.9.73。
+
 ## 0.9.72 · 2026-12-28 · 正式版
 
 **角色默认模型与推理强度可配置；验收按交付物分组、最终审计不重复全量验证；验收证据卡改为简短人话摘要。**

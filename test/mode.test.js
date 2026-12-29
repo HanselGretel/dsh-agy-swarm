@@ -12,7 +12,7 @@ const userMessage = text => ({ source: { kind: 'user' }, content: [{ type: 'text
 function fixture(t, { rules = [], autoAssign = true, quietMs = 60_000 } = {}) {
   const session = { header: { id: 'root' } }
   const childSession = { header: { id: 'child', origin: 'subagent', parentSession: 'root' } }
-  const inbox = [], log = [], warnings = [], flushes = []
+  const inbox = [], log = [], warnings = [], flushes = [], starts = []
   const root = { id: 'root', session, status: 'idle', model: { current: () => ({ provider: 'test', model: 'base' }) },
     steer: message => inbox.push(message), followup: message => inbox.push(message), cancel() {} }
   const child = { id: 'child', session: childSession }
@@ -34,6 +34,7 @@ function fixture(t, { rules = [], autoAssign = true, quietMs = 60_000 } = {}) {
       resolveCallConfig: async route => route },
     subagents: { rootOf: () => root, getProvider: () => ({}), resolveMaxDepth: () => 1,
       async startActivation(spec) {
+        starts.push({ label: spec.label, agentOptions: spec.agentOptions })
         return { childId: spec.childId, result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => {} }
       },
       async sendMessage() { return 'accepted' },
@@ -46,7 +47,7 @@ function fixture(t, { rules = [], autoAssign = true, quietMs = 60_000 } = {}) {
   const remote = new SwarmRemote(ctx, rt, config, () => {}, mode)
   const auto = new SwarmAutoStart({ rt, mode, config })
   t.after(() => rt.dispose())
-  return { rt, auto, mode, remote, root, child, ctx, log, inbox, warnings, flushes, append,
+  return { rt, auto, mode, remote, root, child, ctx, log, inbox, warnings, flushes, starts, append,
     board: () => rt.board(root), enable: enabled => append(root.session, MODE_EVENT, { enabled }),
     replay: () => log.reduce((state, event) => modeProjection.apply(state, event), modeProjection.init(session.header, 0)) }
 }
@@ -97,6 +98,9 @@ test('an enabled Session starts exactly one swarm from a user message and inject
   // 交接信息改走系统提示（见 tools.js 的 coordinator 策略）。
   assert.deepEqual(f.inbox, [], 'no synthetic user turn for an automatic round')
   assert.match(f.rt.roundNote(f.root), /No staffing rule matched/)
+  assert.match(f.rt.roundNote(f.root), /Whale Pod mode is on, so this message must still be handled by a worker/)
+  assert.match(f.rt.roundNote(f.root), /use swarm_assign now to staff at least one worker/)
+  assert.match(f.rt.roundNote(f.root), /do not answer it yourself and do not do the work yourself/)
   // 同一会话在 board 还活着时再来一条消息：仍然只有一轮。
   await f.auto.maybeStart(f.root, userMessage('and now the second question'))
   assert.equal(f.board().id, board.id, 'the open board is never replaced')
@@ -146,10 +150,15 @@ test('concurrent messages share one in-flight start and a subagent turn starts n
   // 自动建队不再往会话里插一条 user 消息（曾经排在用户消息后面「插队」）
   assert.equal(f.inbox.length, 0)
   assert.match(f.rt.roundNote(f.root), /API/)
-  // 自动建队现在只提案：规则命中的候选名单写在板上，成员由协调者这一回合决定派不派。
+  // 0.9.73：自动路径命中规则仍只提案——候选名单写在板上，不自动创建或启动 worker；
+  // 但协调者必须当回合用 swarm_assign 派至少一个 worker，不得自己回答或动手。
   assert.deepEqual(f.board().members.filter(member => member.role === 'worker').map(member => member.name), [])
+  assert.deepEqual(f.starts, [], 'a proposal must not activate any worker')
   assert.match(f.rt.roundNote(f.root), /NOT staffed automatically/)
   assert.match(f.rt.roundNote(f.root), /@api-worker/)
+  assert.match(f.rt.roundNote(f.root), /must be handled by a worker/)
+  assert.match(f.rt.roundNote(f.root), /staff at least one worker/)
+  assert.doesNotMatch(f.rt.roundNote(f.root), /do not staff anyone|just finish it/i)
   const childOnly = new SwarmAutoStart({ rt: f.rt, mode: { enabled: () => true },
     config: () => ({ rules: [], autoAssign: true, quietMs: 60_000 }) })
   await childOnly.maybeStart(f.child, userMessage('Steps run inside a subagent'))
@@ -170,6 +179,82 @@ test('a failed automatic start is logged instead of breaking the turn', async t 
   assert.match(f.warnings[0], /agy-swarm auto start: .*absent from the selected provider/)
 })
 
+test('short confirmations and questions open a round when no board is live (0.9.73)', async t => {
+  const rules = [{ id: 'api', name: 'API', enabled: true, match: 'any', keywords: ['api'], taskTypes: [],
+    workers: [{ name: 'api-worker', brief: 'Fix API', provider: 'test', model: 'base' }] }]
+  for (const text of ['继续', '好的', '今天这个 API 为什么报错？']) {
+    const f = fixture(t, { rules })
+    f.enable(true)
+    await f.auto.maybeStart(f.root, userMessage(text))
+    const board = f.board()
+    assert.ok(board, `${text} must open a round`)
+    assert.equal(board.phase, 'active')
+    assert.equal(board.objective, text)
+    assert.deepEqual(f.inbox, [], `${text} must never inject a synthetic user message`)
+    if (/api/i.test(text)) {
+      assert.match(f.rt.roundNote(f.root), /NOT staffed automatically/, 'a question that matches a rule is proposed, not downgraded')
+      assert.match(f.rt.roundNote(f.root), /@api-worker/)
+      assert.equal(board.members.some(member => member.name === 'api-worker'), false, '规则命中只提案，不自动派工')
+      assert.deepEqual(f.starts, [], '提案不启动任何 worker')
+    } else {
+      assert.match(f.rt.roundNote(f.root), /No staffing rule matched the original request/)
+      assert.match(f.rt.roundNote(f.root), /swarm_assign/)
+      assert.deepEqual(board.members.filter(member => ['worker', 'auditor'].includes(member.role)), [])
+      assert.deepEqual(f.starts, [])
+    }
+  }
+})
+
+test('a rule-matched question only posts a candidate roster and requires swarm_assign in this turn', async t => {
+  const rules = [{ id: 'fe', name: 'Frontend', enabled: true, match: 'any', keywords: ['设置页'], taskTypes: [],
+    workers: [{ name: 'fe-worker', brief: 'Rework settings', provider: 'test', model: 'base' }] }]
+  const f = fixture(t, { rules })
+  f.enable(true)
+  await f.auto.maybeStart(f.root, userMessage('能不能把设置页重做一下？'))
+  const board = f.board()
+  assert.ok(board)
+  assert.equal(board.phase, 'active')
+  assert.deepEqual(f.inbox, [])
+  assert.deepEqual(f.starts, [], 'the proposal never activates a worker')
+  assert.deepEqual(board.members.map(member => member.role).sort(), ['coordinator', 'monitor'])
+  const proposal = board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
+  assert.ok(proposal, 'candidate roster must be posted on the board')
+  assert.match(proposal.text, /NOT staffed automatically/)
+  assert.match(proposal.text, /@fe-worker/)
+  assert.match(proposal.text, /test\/base/)
+  assert.match(proposal.text, /Rework settings/)
+  assert.match(proposal.text, /must be handled by a worker/)
+  assert.match(proposal.text, /use swarm_assign in this turn to staff at least one worker/)
+  assert.match(proposal.text, /even when it is a simple question, a status update, or a small task/)
+  assert.match(proposal.text, /do not answer it yourself and do not do the work yourself/)
+  assert.doesNotMatch(proposal.text, /do not staff anyone|just finish it/i)
+  const note = f.rt.roundNote(f.root)
+  assert.match(note, /NOT staffed automatically/)
+  assert.match(note, /@fe-worker/)
+  assert.match(note, /staff at least one worker/)
+  assert.doesNotMatch(note, /do not staff anyone|just finish it/i)
+})
+
+test('autoAssign=false still opens a round and requires swarm_assign even for a short question', async t => {
+  const rules = [{ id: 'api', name: 'API', enabled: true, match: 'any', keywords: ['api'], taskTypes: [],
+    workers: [{ name: 'api-worker', brief: 'Fix API', provider: 'test', model: 'base' }] }]
+  const f = fixture(t, { autoAssign: false, rules })
+  f.enable(true)
+  await f.auto.maybeStart(f.root, userMessage('今天这个 API 为什么报错？'))
+  const board = f.board()
+  assert.ok(board)
+  assert.equal(board.phase, 'active')
+  assert.deepEqual(board.members.map(member => member.name), ['coordinator', 'monitor'])
+  assert.deepEqual(f.starts, [])
+  assert.deepEqual(f.inbox, [])
+  const note = f.rt.roundNote(f.root)
+  assert.match(note, /No staffing rule matched the original request/)
+  assert.match(note, /Whale Pod mode is on, so this message must still be handled by a worker/)
+  assert.match(note, /use swarm_assign now to staff at least one worker/)
+  assert.match(note, /even when it is a simple question, a status update, or a small task/)
+  assert.match(note, /do not answer it yourself and do not do the work yourself/)
+})
+
 test('an automatic round without a matching rule still injects nothing', async t => {
   // 真机第三次复现：没有规则命中时走 start() 回退，仍然 followup 了一条
   // 「Swarm objective: … Coordinate this objective using swarm_assign.」
@@ -182,6 +267,11 @@ test('an automatic round without a matching rule still injects nothing', async t
   assert.deepEqual(board.members.map(member => member.name), ['coordinator', 'monitor'])
   assert.deepEqual(f.inbox, [], '不得再插入 Swarm objective 那条 user 消息')
   assert.match(f.rt.roundNote(f.root), /No staffing rule matched/)
+  assert.match(f.rt.roundNote(f.root), /Whale Pod mode is on, so this message must still be handled by a worker/)
+  assert.match(f.rt.roundNote(f.root), /use swarm_assign now to staff at least one worker/)
+  assert.match(f.rt.roundNote(f.root), /even when it is a simple question, a status update, or a small task/)
+  assert.match(f.rt.roundNote(f.root), /do not answer it yourself and do not do the work yourself/)
+  assert.deepEqual(f.starts, [])
 })
 
 test('the saved selection survives a restart or fork replay of the Session log', async t => {

@@ -48,7 +48,7 @@ function routeFixture(t, options = {}) {
     getConfig: () => currentConfig, setRawConfig: next => { currentConfig = next } }
 }
 
-test('an automatic start validates explicit routes but only proposes the roster', async t => {
+test('an automatic start validates explicit routes but only proposes the roster and requires swarm_assign', async t => {
   const f = routeFixture(t)
   const overrideRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
   const result = await f.rt.startConfigured(f.root, 'Fix API', [], { rules: [
@@ -63,11 +63,19 @@ test('an automatic start validates explicit routes but only proposes the roster'
   assert.deepEqual(f.resolvedRoutes, [overrideRoute])
   assert.deepEqual(f.starts, [], 'a proposal must not activate anyone')
   assert.equal(result.board.members.some(member => member.name === 'override'), false)
+  assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false,
+    'the automatic path never creates workers, verifiers or auditors')
   // 名单里要能看到显式路由与「继承协调者模型」两种情况，协调者才好照抄。
   const proposal = result.board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
   assert.match(proposal.text, /@override/)
   assert.match(proposal.text, /test\/fast/)
   assert.match(proposal.text, /\(inherited\)/)
+  // 0.9.73：候选只是建议，协调者必须当回合用 swarm_assign 派至少一个 worker，不能自己回答/动手。
+  assert.match(proposal.text, /must be handled by a worker/)
+  assert.match(proposal.text, /use swarm_assign in this turn to staff at least one worker/)
+  assert.match(proposal.text, /even when it is a simple question, a status update, or a small task/)
+  assert.match(proposal.text, /do not answer it yourself and do not do the work yourself/)
+  assert.doesNotMatch(proposal.text, /do not staff anyone|just finish it/i)
 })
 
 test('the manual followup path still staffs and activates members directly', async t => {

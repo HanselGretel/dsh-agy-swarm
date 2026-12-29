@@ -22,7 +22,8 @@
 | 同一验收员待审两份，返工其中一份，签收另一份后更换验收员 | 两份代码报告各出现一次。返工回到执行者，已签报告继续署原签收人，新的报告交给新验收员 | 工作线、交接面板、公开验收帖、导出的 Markdown |
 | 在侧栏 380/420 和主区 900/1100 像素点击「最新」与发送，跳到长板早期证据后注入新帖 | 两个按钮可分别命中，目标帖高亮且获焦，未读更新不移走目标，回到最新后重新跟随 | 当前焦点帖号、发送次数、滚动位置 |
 | 用受控任务板查看 32 名执行者、8 名验收员、协调者与监控者 | 全屏画布能纵向读取全部 42 个节点，标签完整且节点不相交。可使用预制板验证布局，无需实际启动 40 个子会话 | 视口尺寸、末行节点、退出全屏后的状态 |
-| 给协调者一个含「查文件 + 改代码 + 跑测试」的任务，观察它如何推进和汇报 | 协调者只派工、判断、协调并向用户汇报解释，不亲手实现/调研/跑测试/发布/修评审问题（既有的无独立验收员时合并线冒烟自验除外）；每次有意义的进展（派工/报告/通过或打回/阻塞/收尾）都用平实中文说明在做什么、刚发生什么、卡在谁、下一步；解释术语、测试含义、证据与风险，不贴原始日志；板上未记录的检查明说「板上未记录，无法判断」，不从「通过」反推；用户追问先读板，需要新查证或改动就派工 | 协调者的派工帖、进展汇报消息、板上帖号对照、是否出现亲手改文件/跑测试的工具调用 |
+| 给协调者一个含「查文件 + 改代码 + 跑测试」的任务，再单独问一个简单问题（例如「这个 API 为什么报错？」），观察它如何推进和汇报 | 协调者只派工、判断、协调并向用户汇报解释；**每条用户请求无论难度（简单提问、查资料/状态、小改动、短追问）都先用 `swarm_assign` 交给 worker**，不凭自己的知识直接回答实质问题，不自己实现/读文件/搜索/跑测试/发布/修评审问题（既有的无独立验收员时合并线冒烟自验除外）；有 worker 后调用 `write`/`edit`/`apply_patch` 仍被工具守卫拒绝，`read` 与 shell 放行以保留落地；尚无 retained worker/auditor 时，协调者调用 read/grep/glob/web_search/bash/pwsh/niubash/write/edit/apply_patch/subagent 等一律被拒并提示先 `swarm_assign`（只放行 `swarm_*`/`timeline_*`、ask_user_question、present、list_subagent_models、list_agents 与 goal 工具）；每次有意义的进展（派工/报告/通过或打回/阻塞/收尾）都用平实中文说明在做什么、刚发生什么、卡在谁、下一步；解释术语、测试含义、证据与风险，不贴原始日志；板上未记录的检查明说「板上未记录，无法判断」，不从「通过」反推；用户追问先读板，需要新查证或改动就派工 | 协调者的派工帖、进展汇报消息、板上帖号对照、是否出现亲手改文件/跑测试的工具调用、守卫拒绝原文 |
+| 开启「启用鲸群协作」后分别发送「继续」「好的」以及一个含规则关键词的问句（如「今天这个 API 为什么报错？」）；等上一轮结束后再发短确认；在轮次仍活跃时再发第二条消息 | 无活跃轮次时短确认与问句都会开新一轮并参与规则匹配；命中规则时板上只出现候选名单（`NOT staffed automatically`，`result.mode='propose'`），不自动创建/启动任何 worker，`proposalText`/roundNote 要求协调者本回合用 `swarm_assign` 派至少一个 worker（简单问题/小任务也不得自己回答或动手）；未命中或 `autoAssign:false` 时只开 coordinator+monitor 空板，roundNote 明确要求立即派工；活跃轮次内第二条消息不另开 board；自动轮次从不插入合成 user 消息；关闭开关只影响后续消息 | 前后轮的 board、成员名单、roundNote/系统提示片段、协调者首个请求及派工帖号 |
 | 让 worker 交付一项结果，并让 verifier 打回一个缺陷 | worker 帖直接给结果与证据，不打招呼/确认、不 @ 无关成员；verifier 只报告不编辑产品文件，缺陷带 file:line 与观察行为 vs 期望行为，相关缺陷可合并成批并引用帖号；修复后 verifier 重跑结论依赖的检查并记录实际结果 | 简报/报告/验收帖号、verifier 未改动产品文件的 diff 证据、重跑的命令与实际输出 |
 | 在「插件 → 鲸群 → 设置」为解读助理、独立验收者、最终审计员分别选择模型与推理强度并保存；再清空其中一项保存 | 保存后重开设置仍显示所选模型与推理强度；清空项恢复默认（验收者与审计员沿用 DSH 默认子代理模型或继承协调者，不额外指定路由；解读助理留空时不带路由，沿用既有继承启动）；下一轮新建成员按配置的路由启动，已运行成员不被追溯修改 | 保存后的 config、设置页截图、成员卡路由、子会话首个模型请求 |
 | 角色默认路由与显式路由同时存在：设置 verifierRoute 后在 `swarm_assign` 显式传 `verifier_route`，并给 auditor/worker 显式 `route`；另试一个被宿主未授权或被 blacklist 命中的 `narratorRoute` | 显式 `verifier_route` / 成员 `route` 优先于配置默认值；未显式指定时验收者/审计员分别使用配置默认；普通 worker 仍继承协调者或 DSH 默认；非法/未授权的 narratorRoute 明确报错或让解读助理暂停并显示原因，不会静默改用另一个模型 | 配置与派工参数、板上成员路由/routeOrigin、解读助理 fault 文案与对应子会话模型 |
@@ -74,10 +75,12 @@ dsh --profile swarm-acceptance
 ### 普通消息自动组队
 
 1. 在隔离 profile 配一条含唯一关键词 `whale-real-smoke` 的规则，安排两名职责不同的 worker，并使用真实可调用的 Provider/模型。新建根会话，在「模型与推理等级」中开启「启用鲸群协作」。
-2. **不输入 `/swarm`**，直接发送 `whale-real-smoke：分别核对两个独立输入并给出结果`。记录首个协调者模型请求、实际创建的两个 worker 子会话及独立 verifier 的会话 ID、Provider/模型/推理强度和公开简报帖号。只有内存板或静态预览不算真实模型验收。
+2. **不输入 `/swarm`**，直接发送 `whale-real-smoke：分别核对两个独立输入并给出结果`。命中规则时板上应出现候选名单（`proposalText`，声明 `NOT staffed automatically` / `mode='propose'`），**不会自动创建或启动任何 worker**；首个协调者请求必须读到候选名单与要求本回合用 `swarm_assign` 派至少一个 worker 的 roundNote，并实际用 `swarm_assign` 派工（可调整候选、brief、owns、acceptance）。记录候选帖、实际创建的两个 worker 子会话及独立 verifier 的会话 ID、Provider/模型/推理强度和公开简报帖号。只有内存板或静态预览不算真实模型验收。
 3. 确认同一目标只创建一轮，worker 的 `swarm_report` 使用参数 `brief` 引用各自实际收到的简报帖号；verifier 亲自核对产物后用当前报告号提交 `swarm_review`。全部当前报告通过后协调者才能 `swarm_finish`。保留报告、评审和收尾帖号作为证据。
-4. 本轮仍在运行时再发一条普通消息，不得重复开班。另开根会话发送不含任何规则关键词的普通任务：可以先只有 coordinator + monitor，但首个协调者请求必须能看到 `swarm_board` / `swarm_assign` 并实际派工，不能把“空队已开班”写成“自动创建 worker 成功”。
-5. 记录命中的规则名、实际包版本和首个模型请求证据。若自动启动失败，应只有 Host warning，原对话继续；不得把 warning、仅有 goal 帖或只有 roster 当成真实模型闭环通过。
+4. 本轮仍在运行时再发一条普通消息（也可以是「继续」或一个问句），不得重复开班，由同一协调者在现有上下文处理。另开根会话发送不含任何规则关键词的普通任务或简单提问：可以先只有 coordinator + monitor，但 roundNote 必须明确要求立即用 `swarm_assign` 派至少一个 worker，首个协调者请求必须实际派工，不能把“空队已开班”写成“自动创建 worker 成功”。
+5. 在上一轮已结束后，用同一条开启开关的会话分别发「继续」「好的」「今天这个 API 为什么报错？」/含规则关键词的问句：无活跃轮次时应各开新一轮；问句命中规则时同样只贴候选名单、不因是问句被降级；短确认与问句都不再被跳过。`autoAssign: false` 时即使命中规则也不建 worker，只开空板并在 roundNote 强制要求 `swarm_assign`。
+6. 观察协调者守卫：本轮尚无 retained worker/auditor 时，协调者调用 read/grep/glob/web_search/bash/pwsh/niubash/write/edit/apply_patch/subagent 等工具必须被拒绝并返回「先 swarm_assign 派 worker」的指引，只允许 `swarm_*`/`timeline_*`、ask_user_question、present、list_subagent_models、list_agents 与 goal 工具；已有 worker 后 `write`/`edit`/`apply_patch` 仍拒，`read`/shell 放行以保留落地，worker/verifier/auditor/narrator 的既有守卫行为不变。
+7. 记录命中的规则名、实际包版本和首个模型请求证据。若自动启动失败，应只有 Host warning，原对话继续；不得把 warning、仅有 goal 帖或只有 roster 当成真实模型闭环通过。
 
 ### `/swarm` 手动命令对照
 
@@ -228,5 +231,5 @@ node tools/preview/preview.mjs --page messages --scroll top --width 800 --out .a
 
 ## 已知测试边界
 
-- 自动开班守卫已有内存回归：`test/mode.test.js` 覆盖启用后从直接用户文本开班、活跃 board 不重复、同根会话在途 start 合并、无规则回退不注入伪用户消息、纯附件/超长按边界处理；`test/runtime.test.js` 另覆盖完成轮替换与进行轮拒绝。这些证明受控 Host 接口下的逻辑，不替代首个真实模型请求中的工具可见性、真实路由和子会话激活验收。
+- 自动开班守卫已有内存回归：`test/mode.test.js`、`test/auto.test.js` 覆盖启用后每条直接文本（含短确认「继续」「好的」与问句）开班、活跃 board 不重复、同根会话在途 start 合并、命中规则只贴候选名单且强制本回合 `swarm_assign`、无规则/`autoAssign:false` 空板与强制派工 roundNote、不注入伪用户消息、纯附件/超长按边界处理；`test/runtime.test.js` 另覆盖完成轮替换与进行轮拒绝；`test/tool-visibility.test.js` 覆盖协调者无 retained worker/auditor 时的工具守卫与有 worker 后拒绝 write/edit/apply_patch；`test/config.test.js` 覆盖问句不再降级。这些证明受控 Host 接口下的逻辑，不替代首个真实模型请求中的工具可见性、真实路由和子会话激活验收。
 - 关系图节点的几何断言用与实现同源的判定：圆形只有「圆心距 + 头像半径 ≤ 节点半径 − 3px」一条（`test/client.test.mjs` 的 `inside()`）。历史：六边形时代要按六条边的法线判定，4 轴 + 4×45° 采样会漏掉斜边（漏过 2.48px）；现在不要退回采样断言。验证方法：把 `inside()` 改回采样，`node --test test/client.test.mjs` 应出现 1 fail。

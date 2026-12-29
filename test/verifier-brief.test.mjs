@@ -304,8 +304,16 @@ test('协调者 charter：只派工/判断/协调，不亲自实现、调研、�
   assert.match(coordinator, /Do not implement or modify code or files, write tests or documentation, investigate or research, run builds, tests, releases or uploads, or fix review findings yourself/,
     '实现/文档/调研/构建测试/发布上传/修评审问题都不能自己上手')
   assert.match(coordinator, /those all go to workers or an auditor through swarm_assign/, '这些工作都通过派工交给 worker/auditor')
-  assert.match(coordinator, /Reading the board and reports, judging evidence, and quick read-only lookups to answer the user are part of your job/,
-    '读报告/看板/快速只读查阅仍是协调者的工作')
+  assert.match(coordinator, /In every Whale Pod round, EVERY user request — no matter how easy, whether it is a simple question, a lookup or status check, a small change, or a short follow-up — must go to a worker through swarm_assign first/,
+    '0.9.73：每一条用户请求无论难度都必须先通过 swarm_assign 交给 worker')
+  assert.match(coordinator, /Do not answer substantive questions from your own knowledge/, '不得凭自己的知识直接回答实质问题')
+  assert.match(coordinator, /do not read files, search, write code, edit files, run commands or run tests yourself in place of a worker/,
+    '不得自己读文件/搜索/改代码/跑命令测试来代替 worker')
+  assert.match(coordinator, /Reading the board and reports, judging evidence, splitting and assigning work, coordinating, reporting to and explaining for the user, and landing verified work through the commit, merge, release and install protocol below are your job/,
+    '读板/读报告/判断证据/拆解派工/协调/汇报解释/按协议落地验证过的工作仍是协调者职责')
+  assert.match(coordinator, /the worker's recorded results are the basis for every answer you give/, 'worker 记录的结果是回答依据')
+  assert.doesNotMatch(coordinator, /quick read-only lookups to answer the user are part of your job/,
+    '旧的快速只读查阅豁免已删除')
   assert.match(coordinator, /a coordinator writing code is a coordinator not watching the swarm/, '讲明为什么不能因为自己更快就动手')
   assert.match(coordinator, /Keep your own turns short/, '保持自己的回合短')
   assert.match(coordinator, /brief a worker for it first rather than solving it inline/, '用户中途提新任务也先派工')

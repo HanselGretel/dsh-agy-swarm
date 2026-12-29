@@ -604,7 +604,8 @@ test('matching configuration preflights routes but only proposes the roster, nev
   const attachment = { type: 'text', text: 'attached context' }
   const result = await f.rt.startConfigured(f.root, 'Fix API and write docs', [attachment], config, new AbortController().signal, 'prompt')
   assert.equal(result.mode, 'propose')
-  // 提案模式不建成员：命中了规则也要由协调者这一回合决定派不派。
+  // 0.9.73：自动路径命中规则仍只提案，不建成员、不启动 worker；
+  // 候选名单只是建议，协调者必须在本回合用 swarm_assign 派至少一个 worker。
   assert.deepEqual(result.board.members.filter(m => m.role === 'worker').map(m => m.name), [])
   assert.deepEqual(result.board.members.map(m => m.role).sort(), ['coordinator', 'monitor'])
   // 配置里写死的显式路由仍然要在开板之前校验（预检流程没变）。
@@ -615,6 +616,10 @@ test('matching configuration preflights routes but only proposes the roster, nev
   assert.match(f.rt.roundNote(f.root), /API, Docs/)
   assert.match(f.rt.roundNote(f.root), /NOT staffed automatically/)
   assert.match(f.rt.roundNote(f.root), /swarm_assign/)
+  assert.match(f.rt.roundNote(f.root), /must be handled by a worker/)
+  assert.match(f.rt.roundNote(f.root), /staff at least one worker/)
+  assert.match(f.rt.roundNote(f.root), /do not answer it yourself and do not do the work yourself/)
+  assert.doesNotMatch(f.rt.roundNote(f.root), /do not staff anyone|just finish it/i)
   // 候选名单落在板上：名字、简报、路由都要看得见，协调者才能照抄或改。
   const proposal = f.read().posts.find(post => post.from === 'coordinator' && post.kind === 'post')
   assert.ok(proposal, 'the roster proposal must be on the board')
@@ -622,6 +627,9 @@ test('matching configuration preflights routes but only proposes the roster, nev
   assert.match(proposal.text, /@doc-worker/)
   assert.match(proposal.text, /test\/fast/)
   assert.match(proposal.text, /Fix API/)
+  assert.match(proposal.text, /must be handled by a worker/)
+  assert.match(proposal.text, /use swarm_assign in this turn to staff at least one worker/)
+  assert.doesNotMatch(proposal.text, /do not staff anyone|just finish it/i)
 })
 
 test('no match and autoAssign=false preserve the original coordinator followup', async t => {
@@ -789,7 +797,8 @@ test('cancellation and disposal during preflight make no board writes', async t 
   }
 })
 
-// 提案不建成员，所以「派工人数上限」和它无关：预检期间调低上限不再打断一次提案。
+// 0.9.73：自动路径命中规则仍只提案、不建成员，所以「派工人数上限」和它无关：
+// 预检期间调低上限不再打断一次提案（协调者随后按新上限用 swarm_assign 派工）。
 test('a lowered worker limit does not block a proposal because it creates no members', async t => {
   const config = { maxWorkersPerRound: 8, rules: [{ id: 'api', name: 'API', keywords: ['api'],
     workers: two.workers.map(worker => ({ ...worker, provider: 'test', model: 'fast' })) }] }
@@ -1108,7 +1117,7 @@ test('a caught-up member skips the post history; sparse post numbers retain unre
   assert.deepEqual(f.rt.pending({ posts }, { ...member, cursor: 8 }).map(p => p.no), [9, 20])
 })
 
-test('automatic solving proposes instead of staffing, and rides the system prompt', { timeout: 5000 }, async t => {
+test('automatic solving only proposes the roster, requires swarm_assign, and rides the system prompt', { timeout: 5000 }, async t => {
   const f = fixture(t, undefined, 60_000, false)
   const signal = new AbortController().signal
   const result = await f.rt.startConfigured(f.root, 'please fix the parser', [], autoConfig, signal, 'prompt')
@@ -1117,12 +1126,17 @@ test('automatic solving proposes instead of staffing, and rides the system promp
   assert.deepEqual(f.coordinatorInbox, [])
   const board = f.read()
   assert.equal(board.phase, 'active')
-  // 规则候选名单不再自动落成成员。
+  // 0.9.73：规则候选名单仍不自动落成成员，也不会启动任何 worker。
   assert.equal(board.members.some(member => member.name === 'left'), false)
-  // 说明改成系统提示片段，且注明规则名与「先别派人」的决策要求
+  assert.deepEqual(f.starts, [])
+  // 说明改成系统提示片段：注明规则名、只提案，同时要求协调者必须用 swarm_assign 派工。
   const note = f.rt.roundNote(f.root)
   assert.match(note, /调试修复/)
   assert.match(note, /NOT staffed automatically/)
+  assert.match(note, /swarm_assign/)
+  assert.match(note, /staff at least one worker/)
+  assert.match(note, /even when it is a simple question, a status update, or a small task/)
+  assert.doesNotMatch(note, /do not staff anyone|just finish it/i)
 })
 
 test('a finished round is replaced by the next message, a live one is not', { timeout: 5000 }, async t => {

@@ -28,7 +28,7 @@ Whale Pod 是 DSH 的 Host + Web Client 插件：当前主会话担任协调者�
 - `role: 'auditor'` 的成员是审计员（独立验收类 worker）：不配 verifier，报告落板即可收尾；
 - 每份交付按准确帖号验收，返工或改简报会使旧验收失效；
 - 主会话重开后恢复消息板、成员状态、路由和投递游标；
-- 支持关键词规则自动建队，也支持协调者用工具手动建队。
+- 支持关键词规则匹配（显式 `/swarm` 命中直接建队；常驻开关的自动路径只贴候选名单、由协调者用 `swarm_assign` 派工），也支持协调者用工具手动建队。
 
 本插件**不是**独立服务：没有额外数据库、消息队列或常驻 HTTP 服务。关键词匹配是大小写不敏感的字面量子串匹配，不是语义路由；实际模型调用、权限、并发上限、会话持久化与工作树均由 DSH Host 提供。
 
@@ -126,6 +126,8 @@ board 阶段为 `active / complete / stopped`；成员角色为 `coordinator / w
 | 默认值 | 新会话和普通 fork 均为 `false` |
 | 保存 | 值变化才 append；Remote `setMode` 随后 `sessions.flush()` |
 
+0.9.73 起，开关开启表示「每条直接消息都等价 `/swarm`」：只要没有活跃中的轮次，任何根会话直接用户文本（含提问、以问号或「吗/呢」结尾的问句、「继续」「好的」这类短回复）都会触发开班并参与规则匹配；活跃轮次内的新消息沿用现有 board，不重复开班；关闭只阻止后续消息自动开班，不打断已开始的协作。自动路径不再把问句降级，也不再跳过短确认。
+
 0.8.0 改分发名时必须保留上述两个 legacy Session record 键；否则已有主会话无法重放旧 board 或自动协作开关。它们与 npm 包名无关，不能做机械全局替换。
 
 ### 3.3 工作树记录
@@ -171,15 +173,17 @@ Host 另观察 `plugin:worktree/created`。只有标记为 `isolated` 的当前�
 
 ```text
 SwarmRuntime.startConfigured
-  → resolveAutoAssignment(config, objective)
+  → resolveAutoAssignment(config, objective)   // 0.9.73：问句不再降级，与 /swarm 同一匹配路径
   → 校验所有不同的显式 provider/model/reasoningEffort
-  → openBoard（ coordinator + monitor ）
-  → 有命中：plan() 一次性写入全部 worker / verifier 与公开 brief
+  → openBoard（ coordinator + monitor，配置 narrator 时加 narrator ）
+  → 有命中且 delivery='followup'（显式 /swarm）：plan() 一次性写入全部 worker / verifier 与公开 brief
+  → 有命中且 delivery='prompt'（自动路径）：只贴 proposalText 候选名单，不创建/启动 worker（mode='propose'）
+  → 无命中或 autoAssign=false：只开 coordinator + monitor 空板
   → publish() / deliver()
-  → 给协调者注入插件 notice 引导副本
+  → followup：给协调者注入插件 notice 引导副本；prompt：说明写入 roundNotes 随系统提示下发（绝不插入 user 消息）
 ```
 
-无规则命中或 `autoAssign:false` 时走 followup：先建立 coordinator + monitor，再由协调者调用 `swarm_assign`。因此“已启动”不等于“已自动创建 worker”，应查看成员目录确认。
+无规则命中或 `autoAssign:false` 时走 coordinator-only：先建立 coordinator + monitor（配置 narrator 时加入 narrator），再由协调者调用 `swarm_assign`。自动路径（`delivery='prompt'`）的 roundNote 明确要求：没有规则命中，但鲸群模式下本条消息必须由 worker 处理，协调者必须立即用 `swarm_assign` 派至少一个 worker，即使简单问题/小任务也不得自己回答或动手；显式 `/swarm` 未命中时的 guidance 同样要求 `swarm_assign`。自动路径命中规则也只贴候选名单、不建成员：`proposalText` 明确要求协调者本回合用 `swarm_assign` 派至少一个 worker（可调整候选、brief、owns、acceptance），不得以「简单问题/一个人更快」为由跳过派工。因此「已启动」不等于「已自动创建 worker」，应查看成员目录确认；只有显式 `/swarm` 命中规则才直接 `plan()` 建队。
 
 匹配规则按显示顺序筛选 `enabled` 项；`any` 要求任一词、`all` 要求全部词被目标文本包含。多条命中规则的 worker 取并集；`taskTypes` 和 `role` 只用于设置页选择恢复，不参与 Host 匹配。配置中的 worker 别名全局唯一，避免并集冲突。
 
@@ -198,11 +202,13 @@ SwarmRuntime.startConfigured
 5. 文本非空、不以 `/swarm` 开头且不超过 50,000 字符；纯附件消息没有文本目标，不触发。自动路径向 `startConfigured` 传空附件列表，需要附件随目标显式交接时使用 `/swarm <任务>`；
 6. 同一根会话没有另一个在途 start。
 
+0.9.73 起不再有「短确认不触发」（`looksLikeConfirmation` 已移除）：「继续」「好的」与问句在无活跃轮次时同样开班并参与规则匹配。自动路径也不再调用问句降级，`resolveAutoAssignment` 只按规则匹配结果返回 `auto` 或 `followup`。
+
 停摆的一轮不会先被「关闭」再建队，而是直接被新一轮的 `open` 记录取代（投影里仍是单 board）；`SwarmRuntime.open()` 使用同一条判据，所以手动 `/swarm` 也不会被停摆的一轮卡死。
 
 **注入方式（delivery）**：`startConfigured()` / `start()` 都带 `delivery` 参数，区分两条路径：
 
-- `prompt`（自动轮次，`auto.js` 传）：**绝不** `root.followup()` user 消息。用户消息本身就是目标；需要补的上下文（「本轮由规则 X 建队」或「无规则命中、只有协调者和监控者，请用 swarm_assign 派工」）写进 `SwarmRuntime.roundNotes`，由 `systemPrompt.section('agy-swarm:role')` 的协调者分支随提示装配，不进会话记录。
+- `prompt`（自动轮次，`auto.js` 传）：**绝不** `root.followup()` user 消息。用户消息本身就是目标；需要补的上下文（命中规则的候选名单与「必须本回合用 swarm_assign 派至少一个 worker」要求，或「无规则命中、只有协调者和监控者，必须立即用 swarm_assign 派工，简单问题也不得自己回答/动手」）写进 `SwarmRuntime.roundNotes`，由 `systemPrompt.section('agy-swarm:role')` 的协调者分支随提示装配，不进会话记录。
 - `followup`（`/swarm <任务>` 命令路径）：命令文本不会进入模型上下文，必须显式交接一条 `Swarm objective: …` 的 notice 消息。
 
 历史：0.7.2 及之前自动路径也走 followup，于是「插件自己发了一段话排在用户消息后面」被真机复现三次；0.7.3 只堵了命中规则的分支，0.7.5 才把回退分支一起堵住。改动这里必须同时跑 `test/mode.test.js` 与 `test/runtime.test.js` 的三条契约用例。
@@ -212,6 +218,8 @@ SwarmRuntime.startConfigured
 **角色提示词契约（0.9.71）**：`registerSwarmTools()` 注入的 `agy-swarm:role` 系统提示段按成员角色下发契约。协调者（`coordinatorPolicy`）只拆解目标、派工、判断报告、协调取舍并向用户汇报解释，不亲自实现/调研/跑测试/发布/修评审问题；brief 公开且自包含（产出、owns、禁区、可执行验收标准、真实可用工具），一文件一 owner，不派空/重复/无决策作用的侦察兵，改派引用帖号 #N；`@name` 是唤醒门铃不是抄送，只点下一步要行动的人，`@all`/`@workers` 只用于全员需知的规则/接口/计划变更而非进度，仅最终交付/阻塞/需决策时 @coordinator；全员等待而工作未完成时协调者主动给下一步，monitor 提醒读帖即办且不在板上回复，不给只读解读助理 `@assistant` 派活/改派/验收；既有验收/收队门禁（含无独立验收员时合并线冒烟自验与共享目录提交协议）保持不变。worker 补充发结果不发状态、不寒暄确认、权限或策略拒绝不换壳重试并报告阻塞继续能做的；verifier 只报告不修复（永不编辑产品文件），缺陷给作者/协调者带 file:line 与观察行为 vs 期望行为，相关缺陷可合并成批并引用帖号，修复后重跑结论所依赖的检查并记录实际结果。本版只改提示词与文档，未新增频道/分叉/等待工具/定时 monitor，未改 tool schema、runtime 或 UI；`test/verifier-brief.test.mjs` 的 6 条回归锁住这些契约。
 
 **验证分工（0.9.72）**：协调者按一个连贯交付物或一组共享风险配 verifier，不默认每个 worker 单独配一个（工具已让一名 verifier 最多覆盖同组 4 名相关 worker），只有工作确实相互独立或风险需要时才拆组；verifier 只核对该组报告依赖的主张与接缝，不重做整份改动。最终 auditor 是合并/发布门槛，不是第二次全量验证：只在发布/上传、闭合跨模块接缝或需要合并结果的新独立证据时启用，利用已有 verifier 证据，只复核发布级/合并线风险与未解决缺口。既有的独立验证、发布前审计、无独立验收者时的自验窄例外与收队门禁不变。
+
+**协调者只分配、不亲自动手（0.9.73）**：`coordinatorPolicy` 与 mode 系统提示明确：在鲸群轮次中，每一条用户请求无论难度（简单提问、查资料/状态、小改动、短追问）都必须先通过 `swarm_assign` 交给 worker；协调者不得凭自己的知识直接回答实质问题，也不得自己读文件、搜索、写代码、改文件、跑命令或跑测试来代替 worker；可以读 board/报告、判断证据、拆解派工、协调、向用户汇报与解释，以及按协议落地已验证的提交、合并、发布、安装（landing），worker 记录的结果是回答依据。既有「无独立 verifier 时合并线冒烟自验」窄例外与其他验收/收队/提交门禁保留。工具层守卫（`ctx.tools.guard`，位于 narrator 硬门与既有 worker/verifier/auditor 的 isolated/bypass 逻辑之后）：active board 的协调者在尚无任何 retained worker/auditor（role 为 worker/auditor 且 state !== 'killed'）时只允许 `swarm_*`、`timeline_*` 以及 `ask_user_question`/`present`/`list_subagent_models`/`list_agents`/goal 工具，其余（read/grep/glob/web_search/bash/pwsh/niubash/write/edit/apply_patch/subagent/cua 等）一律拒绝并指引立即 `swarm_assign` 派 worker；即使已有 worker，协调者在 active board 期间调用 `write`/`edit`/`apply_patch` 仍被拒绝，shell 保留用于落地/发布/提交（提示词仍禁止用于实现/测试）。worker/verifier/auditor/narrator 的守卫不变。
 
 ## 5. 投递、恢复与验收
 

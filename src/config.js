@@ -205,7 +205,9 @@ function keywordMatches(haystack, keyword) {
 
 /**
  * 看起来像问句而不是任务：以 ? 结尾，或含「吗」「呢」。
- * 自动组队不该把这类话当成开发任务派出去。
+ *
+ * 仅作描述性辅助：0.9.73 起自动路径与显式 `/swarm` 走同一条匹配路径，
+ * 不再因为一句话是问句就降级成 followup——鲸群模式下提问同样必须由 worker 处理。
  */
 export function looksLikeQuestion(objective) {
   const text = String(objective == null ? '' : objective).trim()
@@ -213,12 +215,10 @@ export function looksLikeQuestion(objective) {
   return /[?？]\s*$/.test(text) || /[吗呢]/.test(text)
 }
 
-export function resolveAutoAssignment(input, objective, options = {}) {
+export function resolveAutoAssignment(input, objective) {
   const config = normalizeConfig(input)
   if (!config.autoAssign) return { config, mode: 'followup', rules: [], workers: [] }
   if (typeof objective !== 'string' || !objective.trim()) throw new Error('objective requires text.')
-  // 自动建队才降级问句；显式 /swarm 是用户的明确意图，不拦。
-  if (options.downgradeQuestions && looksLikeQuestion(objective)) return { config, mode: 'followup', rules: [], workers: [] }
   const haystack = objective.toLowerCase()
   const rules = config.rules.filter(rule => {
     if (!rule.enabled) return false

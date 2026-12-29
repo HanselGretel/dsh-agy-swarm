@@ -30,6 +30,7 @@ function toolHarness(channel) {
     } }
   registerSwarmTools(ctx, rt, { mode: { enabled: () => enabled }, auto: { waitForStart: agent => agent === root && pending } })
   return { root, worker, narrator, board, activate: () => { active = true }, enable: () => { enabled = true },
+    staffWorker: (fields = {}) => { board.members.push({ id: 'w-live', name: 'live-worker', role: 'worker', state: 'waiting', ...fields }) },
     waiting: promise => { pending = promise }, prompt: agent => section.text({ agent }),
     setWorktreeTool: value => { worktreeTool = value }, isolateWorker: () => { workerFields = { isolated: true, checkout: null } },
     guard: (name, agent) => guard?.({ name, agent }),
@@ -48,6 +49,9 @@ for (const channel of ['rc', 'alpha']) {
     assert.ok(!f.tool('swarm_finish', f.root))
     assert.ok(!f.tool('swarm_assign', f.worker))
     assert.match(f.prompt(f.root), /read swarm_board first/)
+    assert.match(f.prompt(f.root), /Every direct user message — a question, a short confirmation, or a simple task included — is a Whale Pod task/)
+    assert.match(f.prompt(f.root), /use swarm_assign now to staff worker\(s\) for it/)
+    assert.match(f.prompt(f.root), /Do not repeat the user message, do not answer it yourself/)
     let release
     f.waiting(new Promise(resolve => { release = resolve }))
     const request = f.tool('swarm_board', f.root).execute({}, { agent: f.root, signal: new AbortController().signal })
@@ -146,4 +150,54 @@ test('narrator system prompt spells out the read-only contract', () => {
   assert.match(prompt, /讨论板上未记录，无法判断/)
   assert.match(prompt, /never[\s\S]*infer[\s\S]*from a "pass" verdict/)
   assert.match(prompt, /do not call any tool other than swarm_board/)
+})
+
+// 0.9.73 协调者守卫：鲸群轮次里没有 retained worker/auditor 时只放行协调/元工具，
+// 其余（读文件、搜索、shell、写文件、委派等）一律拒绝并指引先用 swarm_assign 派工。
+test('coordinator guard: with no retained worker only coordination and meta tools are allowed', () => {
+  const f = toolHarness('rc')
+  f.activate()
+  for (const name of ['swarm_board', 'swarm_assign', 'swarm_post', 'timeline_tasks', 'ask_user_question',
+    'present', 'list_subagent_models', 'list_agents', 'get_goal', 'update_goal', 'create_goal']) {
+    assert.equal(f.guard(name, f.root), undefined, name + ' must be allowed for the coordinator before staffing')
+  }
+  for (const name of ['read', 'grep', 'glob', 'web_search', 'bash', 'pwsh', 'niubash', 'write', 'edit',
+    'apply_patch', 'cua_run_code', 'run_code', 'enter_worktree']) {
+    const message = f.guard(name, f.root)
+    assert.ok(typeof message === 'string' && /swarm_assign now to staff worker\(s\)/.test(message),
+      name + ' must be denied for the unstaffed coordinator with swift-staffing guidance')
+    assert.match(message, /Do not answer it yourself/)
+  }
+  // 既有 bypass 保持原样：send_message/subagent 仍得到鲸群板委派提示。
+  assert.match(f.guard('send_message', f.root), /Whale Pod board for delegation/)
+  assert.match(f.guard('subagent', f.root), /Whale Pod board for delegation/)
+})
+
+test('coordinator guard: a killed worker does not count as retained staff', () => {
+  const f = toolHarness('rc')
+  f.activate()
+  f.staffWorker({ state: 'killed' })
+  assert.match(f.guard('read', f.root), /swarm_assign now to staff worker\(s\)/)
+})
+
+test('coordinator guard: with a retained worker, reads and shell stay available for landing but direct file edits are denied', () => {
+  const f = toolHarness('rc')
+  f.activate()
+  f.staffWorker()
+  for (const name of ['read', 'pwsh', 'bash', 'niubash', 'swarm_board', 'swarm_assign', 'timeline_tasks', 'present']) {
+    assert.equal(f.guard(name, f.root), undefined, name + ' stays available to the staffed coordinator for reading/landing')
+  }
+  for (const name of ['write', 'edit', 'apply_patch']) {
+    const message = f.guard(name, f.root)
+    assert.ok(typeof message === 'string' && /do not modify files yourself/.test(message),
+      name + ' must be denied for the coordinator even after workers exist')
+    assert.match(message, /swarm_assign/)
+  }
+  // worker 照常：这道守卫只针对 coordinator，不改变 worker/verifier/auditor 的现有行为。
+  assert.equal(f.guard('read', f.worker), undefined)
+  assert.equal(f.guard('write', f.worker), undefined)
+  assert.equal(f.guard('bash', f.worker), undefined)
+  // 解读助理只读硬门保持不变。
+  assert.match(f.guard('read', f.narrator), /read-only Whale Pod narrator/)
+  assert.match(f.guard('write', f.narrator), /read-only Whale Pod narrator/)
 })
