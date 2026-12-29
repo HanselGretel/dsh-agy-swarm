@@ -380,7 +380,7 @@ test('real Edge right sidebar scrolls its own pane and avatar keyboard opens the
       assert.equal(await evaluate(`document.querySelector('.agy-session-scroll').scrollTop > 0`), true);
       assert.equal(await evaluate(`Boolean(document.querySelector('[data-member-session="coordinator"]'))`), false);
       await evaluate(`document.querySelector('[data-member-session="ui-designer"]').focus()`);
-      assert.equal(await evaluate(`document.activeElement?.getAttribute('aria-label')`), '打开 @ui-designer 的子智能体对话');
+      assert.equal(await evaluate(`document.activeElement?.getAttribute('aria-label')`), '在右侧栏打开 @ui-designer 的子智能体对话');
       await input('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' });
       await input('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
       await waitUntil(`window.__previewSessionOpens.length === 1`);
