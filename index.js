@@ -6,7 +6,7 @@ import { SwarmAutoStart } from './src/auto.js'
 import { DEFAULT_MAX_WORKERS_PER_ROUND, DEFAULT_QUIET_MS, LIMITS, normalizeConfig } from './src/config.js'
 import { MODE_EVENT, SwarmMode, modeProjection } from './src/mode.js'
 import { SwarmRemote } from './src/remote.js'
-import { SwarmRuntime } from './src/runtime.js'
+import { HOST_INTERRUPTED, SwarmRuntime } from './src/runtime.js'
 import { createSwarmService } from './src/service.js'
 import { registerSwarmTools, switchModel } from './src/tools.js'
 
@@ -129,7 +129,7 @@ export async function command(rt, getConfig, { agent, rawInput, attachments, sig
     }
     if (verb === 'tell') {
       const m = byName(board, alias)
-      if (!['worker', 'verifier'].includes(m.role) || !m.started || m.state === 'killed')
+      if (!['worker', 'verifier', 'auditor'].includes(m.role) || !m.started || m.state === 'killed')
         throw new Error('请选择已启动且未退出的成员。')
       const text = nonblank(rest, 'message')
       await rt.promptMember(root, m, text, signal)
@@ -185,13 +185,18 @@ export async function apply(ctx, config) {
       if (agent?.session === session) auto.maybeStart(agent, event.data)
       return
     }
-    // 用户按下原生停止时，宿主把协调者那一轮的 turn/end 标成 aborted + reason.kind === 'user'。
+    // 用户按下原生停止时，宿主把该会话那一轮的 turn/end 标成 aborted + reason.kind === 'user'。
     // 这与「父级取消 / 流空闲超时」不同：后者不是用户意图，不该让成员被暂停，前者必须尊重。
-    // 注意这里**不 return**：下面通用的 turn/end 分支仍要把该会话对应的成员暂停掉。
+    // 注意这里**不 return**：下面通用的 turn/end 分支仍按终态处理协调者或真实失败；
+    // 子会话的 aborted/interrupted 由 subagent/end 统一决定重试或暂停。
     if (event.type === 'turn/end' && event.data?.reason?.kind === 'aborted'
       && event.data.reason.reason?.kind === 'user') {
       // 用事件自身的时间（而不是处理时刻）：这样下界比对的是两条事件真实的先后。
-      rt.noteUserCancel(session.id, event.time)
+      // 只记录属于当前 active board 的会话：其它插件的子会话、已结束的轮次不该长期
+      // 占用 runtime 的 userCancels 内存（P2-7a）。
+      const agent = ctx.agents.get(session.id)
+      const owner = agent?.session === session ? rt.locate(agent) : undefined
+      if (owner?.board.phase === 'active') rt.noteUserCancel(session.id, event.time)
     }
     if (event.type === MODE_EVENT && event.data?.enabled === false) {
       const agent = ctx.agents.get(session.id)
@@ -226,6 +231,11 @@ export async function apply(ctx, config) {
     const owner = rt.locate(agent)
     if (owner?.board.phase !== 'active') return
     const reason = event.data.reason
+    // A Host-interrupted child turn (aborted / interrupted) is settled again through
+    // subagent/end, where runtime.onEnd decides between retry and park. Parking it here would
+    // announce a pause that is immediately overturned and reset the interruption budget.
+    // Only the coordinator (which has no subagent/end edge) or a real terminal failure parks here.
+    if (owner.member.role !== 'coordinator' && HOST_INTERRUPTED.has(reason.kind)) return
     const detail = reason.kind === 'error' && reason.error?.message
       ? [reason.error.code, reason.error.message].filter(Boolean).join(' ').slice(0, 400) : reason.kind
     // This branch usually runs first (the Session commits turn/end before the run settles), and

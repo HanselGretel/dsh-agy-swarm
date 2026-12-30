@@ -125,7 +125,7 @@ test('a matched rule still preflights the configured verifierRoute but only prop
   assert.equal(result.board.members.some(member => ['worker', 'verifier', 'auditor'].includes(member.role)), false)
   assert.deepEqual(f.starts, [])
   assert.ok(f.resolvedRoutes.some(route => JSON.stringify(route) === JSON.stringify(verifierRoute)),
-    '配置的 verifierRoute 在开板前经过 catalog/call-config 预检')
+    '配置的 verifierRoute 在开板前经过 live adapter 的 call-config 预检')
   const proposal = result.board.posts.find(post => post.from === 'coordinator' && post.kind === 'post')
   assert.match(proposal.text, /@worker-a/)
   assert.match(proposal.text, /test\/base/, 'route-less candidates show the coordinator route they inherit')
@@ -302,4 +302,128 @@ test('narrator restore and wake re-apply its configured route, pausing when it i
   const paused = byName(f.rt.board(f.root), 'assistant')
   assert.equal(paused.state, 'paused')
   assert.match(paused.fault, /Model test\/fast is blocked for this Whale Pod/)
+})
+
+// ---- P1-4：narratorRoute 预检是 await，followup 分支也必须重查取消/换轮/策略 ----
+
+test('cancelling during the narrator preflight stops a followup before it opens a board', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const config = { narrator: true, narratorRoute, rules: [] }
+  const f = routeFixture(t, { config })
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  f.ctx.llm.resolveCallConfig = async route => { entered.resolve(); await release.promise; return route }
+  const controller = new AbortController()
+  const pending = f.rt.startConfigured(f.root, 'No rule matches', [], config, controller.signal)
+  await entered.promise
+  controller.abort()
+  release.resolve()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(f.rt.board(f.root), null, 'a cancelled followup must not open a board')
+  assert.equal(f.inbox.length, 0, 'nor queue coordinator guidance')
+  assert.deepEqual(f.starts, [])
+})
+
+test('an abort that lands right after the narrator preflight still stops the followup', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const config = { narrator: true, narratorRoute, rules: [] }
+  const f = routeFixture(t, { config })
+  const controller = new AbortController()
+  const validate = f.rt.validateRoute.bind(f.rt)
+  // The preflight succeeds, then the signal aborts before the followup branch reaches its
+  // post-preflight checks: only the explicit throwIfAborted there can catch this window.
+  f.rt.validateRoute = async (...args) => { await validate(...args); controller.abort() }
+  await assert.rejects(f.rt.startConfigured(f.root, 'No rule matches', [], config, controller.signal),
+    { name: 'AbortError' })
+  assert.equal(f.rt.board(f.root), null, 'a followup must not open a board after the late abort')
+  assert.equal(f.inbox.length, 0)
+  assert.deepEqual(f.starts, [])
+})
+
+test('a round replaced during the narrator preflight wins over a stale followup start', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const config = { narrator: true, narratorRoute, rules: [] }
+  const f = routeFixture(t, { config })
+  const old = f.rt.start(f.root, 'Old round', [])
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  f.ctx.llm.resolveCallConfig = async route => { entered.resolve(); await release.promise; return route }
+  const pending = f.rt.startConfigured(f.root, 'Stale objective', [], config)
+  await entered.promise
+  // While the preflight is in flight the user stops the round and opens a fresh one.
+  f.rt.close(f.root, f.rt.board(f.root), { phase: 'stopped', posts: [] })
+  const fresh = f.rt.start(f.root, 'Newer objective', [])
+  assert.notEqual(fresh.board.id, old.board.id)
+  release.resolve()
+  await assert.rejects(pending, /The round changed while preparing the team/)
+  assert.equal(f.rt.board(f.root).id, fresh.board.id, 'the new round stays the visible board')
+  assert.equal(f.rt.board(f.root).objective, 'Newer objective')
+  assert.equal(f.inbox.some(message => message.content[0].text.startsWith('Swarm objective: Stale')),
+    false, 'the stale objective is not handed to the coordinator')
+})
+
+test('switching automatic staffing off during the narrator preflight stops a followup', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const config = { narrator: true, narratorRoute, rules: [] }
+  const f = routeFixture(t, { config })
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  f.ctx.llm.resolveCallConfig = async route => { entered.resolve(); await release.promise; return route }
+  let enabled = true
+  const pending = f.rt.startConfigured(f.root, 'No rule matches', [], config,
+    new AbortController().signal, 'followup', () => enabled)
+  await entered.promise
+  enabled = false
+  release.resolve()
+  await assert.rejects(pending, /Automatic staffing has been turned off/)
+  assert.equal(f.rt.board(f.root), null)
+  assert.equal(f.inbox.length, 0)
+})
+
+test('a policy change during the narrator preflight is re-checked before a followup starts', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const config = { narrator: true, narratorRoute, rules: [] }
+  const f = routeFixture(t, { config })
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  f.ctx.llm.resolveCallConfig = async route => { entered.resolve(); await release.promise; return route }
+  const pending = f.rt.startConfigured(f.root, 'No rule matches', [], config)
+  await entered.promise
+  f.setRawConfig({ ...f.getConfig(), blockedModels: ['test/base'] })
+  release.resolve()
+  await assert.rejects(pending, {
+    message: 'Model test/base is blocked for this Whale Pod. Remove it from blockedModels or pick another model.',
+  })
+  assert.equal(f.rt.board(f.root), null)
+  assert.equal(f.inbox.length, 0)
+})
+
+test('a followup with a configured narratorRoute still starts normally after the preflight', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const config = { narrator: true, narratorRoute, rules: [] }
+  const f = routeFixture(t, { config })
+  const result = await f.rt.startConfigured(f.root, 'No rule matches', [], config)
+  assert.equal(result.mode, 'followup')
+  assert.equal(result.board.phase, 'active')
+  const narrator = byName(result.board, 'assistant')
+  assert.equal(narrator.role, 'narrator')
+  assert.deepEqual(narrator.route, narratorRoute, 'the validated narrator route is kept on the member')
+  assert.equal(f.inbox.length, 1)
+  assert.match(f.inbox[0].content[0].text, /^Swarm objective: No rule matches/)
+  assert.deepEqual(f.resolvedRoutes, [narratorRoute], 'the narrator route was preflighted once')
+})
+
+// ---- P2-6：catalog 只是 advisory，live adapter 的 resolveCallConfig 才是权威 ----
+
+test('a model absent from the advisory catalog is accepted when the live adapter resolves it', async t => {
+  const route = { provider: 'test', model: 'unlisted-preview', reasoningEffort: 'low' }
+  const f = routeFixture(t)
+  f.ctx.get = name => name === 'subagentModelSelection'
+    ? { allowedRoutes: () => [route], defaultRoute: () => undefined } : undefined
+  let catalogCalls = 0
+  f.ctx.llm.listModels = async () => { catalogCalls++; return [{ id: 'base' }] }
+  const config = { rules: [{ id: 'advisory', name: 'Advisory', keywords: ['api'], workers: [
+    { name: 'api-worker', brief: 'Use the adapter-approved model', ...route },
+  ] }] }
+  const result = await f.rt.startConfigured(f.root, 'Fix API', [], config, new AbortController().signal, 'prompt')
+  assert.equal(result.mode, 'propose')
+  assert.equal(result.board.phase, 'active')
+  assert.deepEqual(f.resolvedRoutes, [route], 'the live adapter call-config preflight is the authority')
+  assert.equal(catalogCalls, 0, 'catalog membership is advisory and not consulted')
 })

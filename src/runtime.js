@@ -129,7 +129,7 @@ function autoFailureText(root, error, selection) {
 
 /**
  * The one failure worth turning into a board notice: the session has no authorized child model
- * route. Catalog misses and blocked models stay log-only — they are configuration, and the
+ * route. Blocked models and adapter rejections stay log-only — they are configuration, and the
  * existing behaviour of leaving no board behind is what tests and users already expect.
  */
 function isStaffingDiagnosable(error) {
@@ -146,7 +146,7 @@ const faultText = error => String(error?.message ?? error).slice(0, 400)
  * member never got a chance to do, so an interrupted run is re-queued instead: the member stays
  * deliverable and the end-of-turn retry re-drives it. Only repeated interruptions park it.
  */
-const HOST_INTERRUPTED = new Set(['aborted', 'cancelled', 'canceled', 'interrupted', 'timeout'])
+export const HOST_INTERRUPTED = new Set(['aborted', 'cancelled', 'canceled', 'interrupted', 'timeout'])
 
 /** Consecutive Host interruptions tolerated before the member is parked for a human to resume. */
 const HOST_INTERRUPT_RETRIES = 10
@@ -363,13 +363,38 @@ export class SwarmRuntime {
     // Both automatic and coordinator-only followup paths inherit the root route.
     assertRouteAllowed(root.model.current(), assignment.config.blockedModels ?? [])
     // The narrator is added by open() from the live policy. A configured narratorRoute is an
-    // explicit selection and must pass the same authorization + catalog preflight as any
+    // explicit selection and must pass the same authorization + live adapter preflight as any
     // other configured route before a board is created. A bad route fails loudly here; it is
     // never silently replaced by the coordinator/inherited model.
     const narratorPolicy = this.policy()
     const narratorRoute = narratorPolicy.narrator === true ? narratorPolicy.narratorRoute : undefined
     if (narratorRoute) await this.validateRoute(root, narratorRoute, signal)
-    if (assignment.mode === 'followup') return this.start(root, objective, attachments, delivery)
+    // Every route preflight above is asynchronous. Once it settles the turn may have been
+    // cancelled, automatic mode switched off, the round replaced, or the policy changed. Both
+    // the followup branch and the proposal branch must pass the same postconditions before
+    // starting: a cancelled followup must not open a board, and a replaced round must win.
+    const assertStillCurrent = () => {
+      signal.throwIfAborted()
+      if (!canStart()) throw new Error('Automatic staffing has been turned off.')
+      const active = this.board(root)
+      if (active?.id !== previous?.id || active?.phase !== previous?.phase)
+        throw new Error('The round changed while preparing the team. Read the board again.')
+      const policy = this.policy()
+      if (initialPolicy.rules !== policy.rules || initialPolicy.autoAssign !== policy.autoAssign) {
+        const latest = resolveAutoAssignment(policy, objective)
+        if (assignment.mode !== latest.mode || !isDeepStrictEqual(assignment.rules, latest.rules))
+          throw new Error('The matching team configuration changed while preparing this round. Retry with the current settings.')
+      }
+      assertRouteAllowed(root.model.current(), policy.blockedModels ?? [])
+      // Re-sample the narrator route against the policy read above: it may have been revoked
+      // while the adapter preflight was in flight.
+      if (narratorRoute) this.assertRouteAuthorized(root, narratorRoute)
+      return policy
+    }
+    if (assignment.mode === 'followup') {
+      assertStillCurrent()
+      return this.start(root, objective, attachments, delivery)
+    }
     const roleRoutes = { verifierRoute: assignment.config.verifierRoute, auditorRoute: assignment.config.auditorRoute }
     const routes = new Map(assignment.workers.filter(worker => worker.route).map(worker => {
       const route = worker.route
@@ -386,18 +411,7 @@ export class SwarmRuntime {
     // Reject unauthorized or unavailable configured routes before creating a board.
     await Promise.all([...routes.values()].map(route => this.validateRoute(root, route, signal)))
     const defaultSelection = await this.resolveDefaultRoute(root, signal)
-    signal.throwIfAborted()
-    if (!canStart()) throw new Error('Automatic staffing has been turned off.')
-    const active = this.board(root)
-    if (active?.id !== previous?.id || active?.phase !== previous?.phase)
-      throw new Error('The round changed while preparing the team. Read the board again.')
-    const policy = this.policy()
-    if (initialPolicy.rules !== policy.rules || initialPolicy.autoAssign !== policy.autoAssign) {
-      const latest = resolveAutoAssignment(policy, objective)
-      if (assignment.mode !== latest.mode || !isDeepStrictEqual(assignment.rules, latest.rules))
-        throw new Error('The matching team configuration changed while preparing this round. Retry with the current settings.')
-    }
-    assertRouteAllowed(root.model.current(), policy.blockedModels ?? [])
+    const policy = assertStillCurrent()
     for (const route of routes.values()) this.assertRouteAuthorized(root, route)
     // open checks round ownership once and invokes prepare synchronously before its first append.
     // 1.0.0：规则命中不再有「自动建队」例外——自动开关、显式 /swarm 命令与 Web 启动都只
@@ -483,10 +497,10 @@ export class SwarmRuntime {
   async preflightRoute(root, route, signal) {
     const current = root.model.current()
     if (sameRoute(current, route) && sameEffort(current, route)) return
-    const catalog = await waitWithSignal(signal, () => this.ctx.llm.listModels(route.provider))
-    signal.throwIfAborted()
-    if (!catalog.some(m => m.id === route.model)) throw new Error('Model is absent from the selected provider’s DSH model catalog.')
+    // DSH's model catalog is advisory only: a provider adapter may accept an unlisted id. The
+    // live adapter's call-config resolution is the authority on whether a route is usable.
     await waitWithSignal(signal, () => this.ctx.llm.resolveCallConfig(route, signal))
+    signal.throwIfAborted()
   }
 
   async validateRoute(root, route, signal) {
@@ -771,7 +785,19 @@ export class SwarmRuntime {
    */
   noteUserCancel(sessionId, at = Date.now()) {
     if (this.closed) return
+    // Drop stamps past the recognition window so a long-lived runtime cannot accumulate
+    // entries across rounds (index.js only records sessions of the active board).
+    for (const [id, stamp] of this.userCancels) {
+      if (at - stamp > USER_CANCEL_WINDOW_MS) this.userCancels.delete(id)
+    }
     this.userCancels.set(sessionId, at)
+  }
+
+  /** Drop every user-cancel stamp that belongs to a round that just ended or was detached. */
+  forgetUserCancels(root, board) {
+    const ids = [root?.id, root?.session?.id, root?.session?.header?.id]
+    for (const member of board?.members ?? []) ids.push(member.id)
+    for (const id of ids) if (id !== undefined) this.userCancels.delete(id)
   }
 
   /**
@@ -888,7 +914,7 @@ export class SwarmRuntime {
           // A cancelled run leaves nothing in the outbox — the member already consumed its brief.
           // Waiting alone would wait forever, so re-arm it the same way a manual resume does.
           if (m.role !== 'coordinator' && this.pending(board, m).length === 0) {
-            posts.push(note('user', [m.name], 'post',
+            posts.push(note('system', [m.name], 'post',
               `@${m.name} The Host cancelled your run (${info.stopReason}). Resume your existing assignment; do not redo work you already finished.`))
           }
           this.change(root, board.id, {
@@ -979,7 +1005,7 @@ export class SwarmRuntime {
       const posts = [note('system', [LEAD], 'notice',
         `@${m.name} interrupted by the Host (restart); retrying up to ${HOST_INTERRUPT_RETRIES}× (${attempts}/${HOST_INTERRUPT_RETRIES})`)]
       if (this.pending(board, m).length === 0) {
-        posts.push(note('user', [m.name], 'post',
+        posts.push(note('system', [m.name], 'post',
           `@${m.name} The Host restarted and dropped your run. Resume your existing assignment; do not redo work you already finished.`))
       }
       this.change(root, board.id, {
@@ -1052,6 +1078,7 @@ export class SwarmRuntime {
     this.epochs.delete(member.id)
     this.interrupts.delete(member.id)
     this.settledRuns.delete(member.id)
+    this.userCancels.delete(member.id)
     // narrator 也有真实子会话：收队/换轮时随轮一起取消。
     if (hasChildSession(member)) this.ctx.subagents.interrupt(member.id, { kind: 'ancestor', agent: root })
   }
@@ -1069,6 +1096,19 @@ export class SwarmRuntime {
       } catch (cause) {
         throw new Error(`Refusing to retire @${m.name}: the replacement verifier would inherit blocked model ${route.provider}/${route.model}. `
           + `Switch @${m.name} to an allowed model first (swarm_manage model), then retire.`, { cause })
+      }
+      // A replacement that inherits an explicit selection must pass the same Host allowlist as
+      // the retiring member did. Without this a revoked route would be copied onto a fresh
+      // verifier and the hand-off would silently fail on its first activation.
+      const explicit = replacement.route && (replacement.routeOrigin === 'explicit'
+        || (replacement.routeOrigin === undefined && !sameRoute(replacement.route, root.model.current())))
+      if (explicit) {
+        try {
+          this.assertRouteAuthorized(root, replacement.route)
+        } catch (cause) {
+          throw new Error(`Refusing to retire @${m.name}: the replacement verifier would inherit model ${route.provider}/${route.model}, which the current DSH child model selection does not authorize. `
+            + `Switch @${m.name} to an allowed model first (swarm_manage model), then retire.`, { cause })
+        }
       }
     }
     this.change(root, board.id, delta)
@@ -1107,6 +1147,7 @@ export class SwarmRuntime {
     clearTimeout(this.timers.get(board.id))
     this.timers.delete(board.id)
     for (const m of board.members) this.cancelMember(root, board.id, m)
+    this.forgetUserCancels(root, board)
   }
 
   /**
@@ -1145,9 +1186,13 @@ export class SwarmRuntime {
 
   detach(root) {
     if (this.closed) return
+    this.userCancels.delete(root?.id)
+    this.userCancels.delete(root?.session?.id)
+    this.userCancels.delete(root?.session?.header?.id)
     this.scheduler.detach(root)
     for (const [id, epoch] of this.epochs) if (epoch.root === root) this.epochs.delete(id)
     const board = this.board(root)
+    if (board) this.forgetUserCancels(root, board)
     if (board && (!this.ctx.agents.get(root.id) || this.ctx.agents.get(root.id) === root)) {
       this.clearEmptyRound(board.id)
       this.roundNotes.delete(board.id)
@@ -1159,6 +1204,7 @@ export class SwarmRuntime {
     this.closed = true
     this.lifetime.abort()
     this.roundNotes.clear()
+    this.userCancels.clear()
     for (const timer of this.timers.values()) clearTimeout(timer)
     this.timers.clear()
     for (const timer of this.emptyTimers.values()) clearTimeout(timer)
