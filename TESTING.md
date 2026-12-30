@@ -1,6 +1,6 @@
 # 异机验收
 
-在一套可对话的 DSH `0.3.x` 环境中验收（`engines.dsh` 为 `^0.3.0-rc.1`；0.2.x 会被拒绝）。下面列的是预期结果。请在实际运行后记录 DSH 版本、Node 版本、模型 ID、相关帖号和观察到的结果。
+在一套可对话的 DSH `0.3.x` 或 `0.4.x` 环境中验收（`engines.dsh` 为 `^0.3.0-rc.1 || ^0.4.0-rc.1`；0.2.x 会被拒绝）。下面列的是预期结果。请在实际运行后记录 DSH 版本、Node 版本、模型 ID、相关帖号和观察到的结果。
 
 ## 当前正式版的异机放行条件
 
@@ -24,7 +24,7 @@
 | 同一验收员待审两份，返工其中一份，签收另一份后更换验收员 | 两份代码报告各出现一次。返工回到执行者，已签报告继续署原签收人，新的报告交给新验收员 | 工作线、交接面板、公开验收帖、导出的 Markdown |
 | 在侧栏 380/420 和主区 900/1100 像素点击「最新」与发送，跳到长板早期证据后注入新帖 | 两个按钮可分别命中，目标帖高亮且获焦，未读更新不移走目标，回到最新后重新跟随 | 当前焦点帖号、发送次数、滚动位置 |
 | 用受控任务板查看 32 名执行者、8 名验收员、协调者与监控者 | 全屏画布能纵向读取全部 42 个节点，标签完整且节点不相交。可使用预制板验证布局，无需实际启动 40 个子会话 | 视口尺寸、末行节点、退出全屏后的状态 |
-| 给协调者一个含「查文件 + 改代码 + 跑测试」的任务，再单独问一个简单问题（例如「这个 API 为什么报错？」），观察它如何推进和汇报 | 协调者只派工、判断、协调并向用户汇报解释；**每条用户请求无论难度（简单提问、查资料/状态、小改动、短追问）都先用 `swarm_assign` 交给 worker**，不凭自己的知识直接回答实质问题，不自己实现/读文件/搜索/跑测试/发布/修评审问题（既有的无独立验收员时合并线冒烟自验除外）；有 worker 后调用 `write`/`edit`/`apply_patch` 仍被工具守卫拒绝，`read` 与 shell 放行以保留落地；尚无 retained worker/auditor 时，协调者调用 read/grep/glob/web_search/bash/pwsh/niubash/write/edit/apply_patch/subagent 等一律被拒并提示先 `swarm_assign`（只放行 `swarm_*`/`timeline_*`、ask_user_question、present、list_subagent_models、list_agents 与 goal 工具）；每次有意义的进展（派工/报告/通过或打回/阻塞/收尾）都用平实中文说明在做什么、刚发生什么、卡在谁、下一步；解释术语、测试含义、证据与风险，不贴原始日志；板上未记录的检查明说「板上未记录，无法判断」，不从「通过」反推；用户追问先读板，需要新查证或改动就派工 | 协调者的派工帖、进展汇报消息、板上帖号对照、是否出现亲手改文件/跑测试的工具调用、守卫拒绝原文 |
+| 给协调者一个含「查文件 + 改代码 + 跑测试」的任务，再单独问一个简单问题（例如「这个 API 为什么报错？」），观察它如何推进和汇报 | 协调者只派工、判断、协调并向用户汇报解释；**每条用户请求无论难度（简单提问、查资料/状态、小改动、短追问）都先用 `swarm_assign` 交给 worker**，不凭自己的知识直接回答实质问题，不自己实现/改文件/搜索/跑命令或测试/发布/修评审问题（空板只允许用 read/glob/grep/read_image 了解任务、写准 brief，读完仍须派工；既有的无独立验收员时合并线冒烟自验除外）；有 worker 后调用 `write`/`edit`/`apply_patch`/`str_replace_editor` 仍被工具守卫拒绝，`read` 与 shell 放行以保留落地；尚无 retained worker/auditor 时，协调者可以先用 `read`/`glob`/`grep`/`read_image` 只读了解任务、写准 brief，读完仍必须 `swarm_assign` 派工，web_search/web_fetch/bash/pwsh/niubash/write/edit/apply_patch/str_replace_editor/subagent/session_send_message/team_task_*/cua_run_code/enter_worktree 等写、执行、联网与变更类工具仍被拒并提示先 `swarm_assign`（另放行 `swarm_*`/`timeline_*`、ask_user_question、present、list_subagent_models、list_agents 与 goal 工具）；每次有意义的进展（派工/报告/通过或打回/阻塞/收尾）都用平实中文说明在做什么、刚发生什么、卡在谁、下一步；解释术语、测试含义、证据与风险，不贴原始日志；板上未记录的检查明说「板上未记录，无法判断」，不从「通过」反推；用户追问先读板，需要新查证或改动就派工 | 协调者的派工帖、进展汇报消息、板上帖号对照、是否出现亲手改文件/跑测试的工具调用、守卫拒绝原文 |
 | 开启「启用鲸群协作」后分别发送「继续」「好的」以及一个含规则关键词的问句（如「今天这个 API 为什么报错？」）；等上一轮结束后再发短确认；在轮次仍活跃时再发第二条消息 | 无活跃轮次时短确认与问句都会开新一轮并参与规则匹配；命中规则时板上只出现候选名单（`NOT staffed automatically`，`result.mode='propose'`），不自动创建/启动任何 worker，`proposalText`/roundNote 要求协调者本回合用 `swarm_assign` 派至少一个 worker（简单问题/小任务也不得自己回答或动手）；未命中或 `autoAssign:false` 时只开 coordinator+monitor 空板，roundNote 明确要求立即派工；活跃轮次内第二条消息不另开 board；自动轮次从不插入合成 user 消息；关闭开关只影响后续消息 | 前后轮的 board、成员名单、roundNote/系统提示片段、协调者首个请求及派工帖号 |
 | 让 worker 交付一项结果，并让 verifier 打回一个缺陷 | worker 帖直接给结果与证据，不打招呼/确认、不 @ 无关成员；verifier 只报告不编辑产品文件，缺陷带 file:line 与观察行为 vs 期望行为，相关缺陷可合并成批并引用帖号；修复后 verifier 重跑结论依赖的检查并记录实际结果 | 简报/报告/验收帖号、verifier 未改动产品文件的 diff 证据、重跑的命令与实际输出 |
 | 在「插件 → 鲸群 → 设置」为解读助理、独立验收者、最终审计员分别选择模型与推理强度并保存；再清空其中一项保存 | 保存后重开设置仍显示所选模型与推理强度；清空项恢复默认（验收者与审计员沿用 DSH 默认子代理模型或继承协调者，不额外指定路由；解读助理留空时不带路由，沿用既有继承启动）；下一轮新建成员按配置的路由启动，已运行成员不被追溯修改 | 保存后的 config、设置页截图、成员卡路由、子会话首个模型请求 |
@@ -81,7 +81,7 @@ dsh --profile swarm-acceptance
 3. 确认同一目标只创建一轮，worker 的 `swarm_report` 使用参数 `brief` 引用各自实际收到的简报帖号；verifier 亲自核对产物后用当前报告号提交 `swarm_review`。全部当前报告通过后协调者才能 `swarm_finish`。保留报告、评审和收尾帖号作为证据。
 4. 本轮仍在运行时再发一条普通消息（也可以是「继续」或一个问句），不得重复开班，由同一协调者在现有上下文处理。另开根会话发送不含任何规则关键词的普通任务或简单提问：可以先只有 coordinator + monitor，但 roundNote 必须明确要求立即用 `swarm_assign` 派至少一个 worker，首个协调者请求必须实际派工，不能把“空队已开班”写成“自动创建 worker 成功”。
 5. 在上一轮已结束后，用同一条开启开关的会话分别发「继续」「好的」「今天这个 API 为什么报错？」/含规则关键词的问句：无活跃轮次时应各开新一轮；问句命中规则时同样只贴候选名单、不因是问句被降级；短确认与问句都不再被跳过。`autoAssign: false` 时即使命中规则也不建 worker，只开空板并在 roundNote 强制要求 `swarm_assign`。
-6. 观察协调者守卫：本轮尚无 retained worker/auditor 时，协调者调用 read/grep/glob/web_search/bash/pwsh/niubash/write/edit/apply_patch/subagent 等工具必须被拒绝并返回「先 swarm_assign 派 worker」的指引，只允许 `swarm_*`/`timeline_*`、ask_user_question、present、list_subagent_models、list_agents 与 goal 工具；已有 worker 后 `write`/`edit`/`apply_patch` 仍拒，`read`/shell 放行以保留落地，worker/verifier/auditor/narrator 的既有守卫行为不变。PTC preset 下模型唯一可直接调用的是 `run_code`（`swarm_assign` 等是程序内 `tools.*` 绑定）：空板协调者的外层 `run_code` 必须被放行并能执行内层 `tools.swarm_assign` 创建首位 worker；同一程序内直接调用 `tools.read`/`tools.write`/`tools.bash`/`tools.pwsh`/`tools.web_search` 等具体工作工具仍必须被守卫拒绝（宿主嵌套调用以真实工具名过 guard），原生 root、混合工具目录或工具目录查询失败时 `run_code` 仍被拒绝。
+6. 观察协调者守卫：本轮尚无 retained worker/auditor 时，协调者可以先用 `read`/`glob`/`grep`/`read_image` 只读了解任务、写准 brief，读完仍必须 `swarm_assign` 派工；`web_search`/`web_fetch`/bash/pwsh/niubash/write/edit/apply_patch/str_replace_editor/subagent/session_send_message/team_task_*/cua_run_code/enter_worktree 等写、执行、联网与变更类工具仍必须被拒绝并返回「先 swarm_assign 派 worker」的指引，另只放行 `swarm_*`/`timeline_*`、ask_user_question、present、list_subagent_models、list_agents 与 goal 工具；已有 worker 后 `write`/`edit`/`apply_patch`/`str_replace_editor` 仍拒，`read`/shell 放行以保留落地，worker/verifier/auditor/narrator 的既有守卫行为不变。PTC preset 下模型唯一可直接调用的是程序入口（`run_code` 或 `*_run_code`，如 `cua_run_code`；`swarm_assign` 等是程序内 `tools.*` 绑定）：直接工具目录非空且所有入口都是程序入口时，空板协调者的外层 `run_code` 必须被放行并能执行内层 `tools.swarm_assign` 创建首位 worker；同一程序内调用 `tools.read`/`tools.glob`/`tools.grep`/`tools.read_image` 按真实工具名重入 guard 后放行，`tools.write`/`tools.edit`/`tools.apply_patch`/`tools.str_replace_editor`/`tools.bash`/`tools.pwsh`/`tools.web_search`/`tools.cua_run_code` 等写、执行、联网工具仍必须被拒绝；原生 root、混合工具目录（如 `run_code`+`read`）、空/异常目录或工具目录查询失败时外层 `run_code` 仍被拒绝（fail closed）。
 7. 记录命中的规则名、实际包版本和首个模型请求证据。若自动启动失败，应只有 Host warning，原对话继续；不得把 warning、仅有 goal 帖或只有 roster 当成真实模型闭环通过。
 
 ### `/swarm` 手动命令对照
@@ -92,7 +92,7 @@ dsh --profile swarm-acceptance
 3. 输入 `/swarm board`。记录两个执行者的 `report` 帖号。验证者应亲自读取两份文件并复核每份报告，`review` 帖要引用相应报告号。在两份报告都获 `pass` 后，主会话应给出总结。检查磁盘上的两份文件确实满足要求。
 4. 在 Web 面板按成员筛选、关闭和开启跟随，再拖动关系图时间滑块。历史位置只统计截至该帖的提及。切回实时应能看到新增帖子。文本入口 `/swarm board 2 @left` 应仅列第 2 帖之后与 `@left` 相关的记录。
 
-5. 用一条含唯一关键词的规则分别验证 `/swarm <关键词>`、`/swarm start <关键词>` 与 Web 面板启动：三个入口命中规则时都只贴候选名单、板上的 worker 数为 0，没有子会话被激活；协调者收到任务目标与候选名单（成员、路由、brief）及强制 `swarm_assign` 要求，并在本回合实际派工后才创建/启动 worker。把该规则的 worker 路由改成未授权或不在模型目录中的值后重试，应在开板前报错，不留下活动 board 或候选帖。
+5. 用一条含唯一关键词的规则分别验证 `/swarm <关键词>`、`/swarm start <关键词>` 与 Web 面板启动：三个入口命中规则时都只贴候选名单、板上的 worker 数为 0，没有子会话被激活；协调者收到任务目标与候选名单（成员、路由、brief）及强制 `swarm_assign` 要求，并在本回合实际派工后才创建/启动 worker。把该规则的 worker 路由改成未授权或 live adapter 的 `resolveCallConfig` 无法解析的值后重试，应在开板前报错，不留下活动 board 或候选帖（DSH 模型目录只是参考，目录外模型只要 adapter 能解析就放行）。
 
 ```text
 /swarm 分成 @left 和 @right 两个执行者并行工作。@left 只把 left.txt 的内容改为 left-ok，@right 只把 right.txt 的内容改为 right-ok。完成后提交路径和读取结果。请独立验证者重新读取两个文件，并分别给出验收结论。
@@ -152,23 +152,22 @@ npm test
 
 显式路径不存在会给出可读错误，不再回退到 `<asar-dir>` 之类的个人临时路径。`tools/release-check.mjs` 对未提供 runtime 的宿主通道标记 `SKIP`；离线测试则通过本地 devDependencies 正常运行，不会把缺失宿主静默伪装成通道通过。
 
-### RC / Alpha 可复现矩阵
+### RC 可复现矩阵
 
-`engines.dsh` 当前只声明 `^0.3.0-rc.1`，因此只需 0.3.x 一套结果；0.2.x 宿主会被直接拒绝：
+`engines.dsh` 当前声明 `^0.3.0-rc.1 || ^0.4.0-rc.1`（0.3.x 与 0.4.x）；0.2.x 宿主会被直接拒绝。`tools/release-check.mjs` 目前只定义 `rc` 通道（`0.3.0-rc.1`，`DSH_RC_RUNTIME`）：`--channel alpha` 会被参数校验拒绝（`--channel must be rc.`），也不读取 `DSH_ALPHA_RUNTIME`。因此 release-check 只给出 0.3.0-rc.1 通道的结果，0.4.x 宿主需按本文前面的真实 Web profile 步骤另行验收。
 
 ```sh
-# 只校验锁文件；未提供 runtime 的通道明确 SKIP，矩阵显示 INCOMPLETE
+# 只校验锁文件；未提供 runtime 的通道明确 SKIP，不伪装成通过
 npm run release:check
 
 # RC 包通道：--runtime 必须是解包后的 DSH 宿主入口（插件源码入口会被拒绝），不是 ./index.js
 npm run release:check -- --channel rc --runtime /path/to/rc/node_modules/@deepseek-ai/dsh/lib/bin.js
 
-# 真宿主通道：分别传入对应版本解包后的入口；加 --browser 同时跑真实 Edge
+# 真宿主通道：传入对应版本解包后的入口；加 --browser 同时跑真实 Edge
 npm run release:check -- --channel rc --runtime /path/to/rc/node_modules/@deepseek-ai/dsh/lib/bin.js --browser
-npm run release:check -- --channel alpha --runtime /path/to/alpha/node_modules/@deepseek-ai/dsh/lib/bin.js --browser
 ```
 
-也可用 `DSH_RC_RUNTIME`、`DSH_ALPHA_RUNTIME` 一次提供两个入口。脚本读取 `dsh-llm`、`dsh-session`、`dsh-tools` 的实际版本，发现错通道会立即失败。没有 Alpha runtime 时只能记录 `SKIP alpha / matrix INCOMPLETE`，不得声称 Alpha 已通过；真实 Web profile 验收仍按本文开头步骤执行。
+也可用 `DSH_RC_RUNTIME=/path/to/rc/node_modules/@deepseek-ai/dsh/lib/bin.js`（或 `--runtime` 配合 `--channel rc`，或显式 `DSH_RUNTIME_ENTRY`）提供入口。脚本读取 `dsh-llm`、`dsh-session`、`dsh-session-store`、`dsh-tools` 与 `cordis`/`schemastery` 的实际版本，发现错通道会立即失败。没有 RC runtime 时只能记录 `SKIP rc / host matrix is INCOMPLETE`，不得声称已通过；真实 Web profile 验收仍按本文开头步骤执行。
 
 ### 会话面板与关系图的真实浏览器回归
 
@@ -236,5 +235,5 @@ node tools/preview/preview.mjs --page messages --scroll top --width 800 --out .a
 
 ## 已知测试边界
 
-- 自动开班守卫已有内存回归：`test/mode.test.js`、`test/auto.test.js` 覆盖启用后每条直接文本（含短确认「继续」「好的」与问句）开班、活跃 board 不重复、同根会话在途 start 合并、命中规则只贴候选名单且强制本回合 `swarm_assign`、无规则/`autoAssign:false` 空板与强制派工 roundNote、不注入伪用户消息、纯附件/超长按边界处理；`test/runtime.test.js` 另覆盖完成轮替换与进行轮拒绝；`test/tool-visibility.test.js` 覆盖协调者无 retained worker/auditor 时的工具守卫与有 worker 后拒绝 write/edit/apply_patch；`test/config.test.js` 覆盖问句不再降级。这些证明受控 Host 接口下的逻辑，不替代首个真实模型请求中的工具可见性、真实路由和子会话激活验收。
+- 自动开班守卫已有内存回归：`test/mode.test.js`、`test/auto.test.js` 覆盖启用后每条直接文本（含短确认「继续」「好的」与问句）开班、活跃 board 不重复、同根会话在途 start 合并、命中规则只贴候选名单且强制本回合 `swarm_assign`、无规则/`autoAssign:false` 空板与强制派工 roundNote、不注入伪用户消息、纯附件/超长按边界处理；`test/runtime.test.js` 另覆盖完成轮替换与进行轮拒绝；`test/tool-visibility.test.js` 覆盖协调者无 retained worker/auditor 时的工具守卫（含 `read`/`glob`/`grep`/`read_image` 空板只读白名单、PTC 程序入口与 fail-closed）及有 worker 后拒绝 write/edit/apply_patch/str_replace_editor；`test/config.test.js` 覆盖问句不再降级。这些证明受控 Host 接口下的逻辑，不替代首个真实模型请求中的工具可见性、真实路由和子会话激活验收。
 - 关系图节点的几何断言用与实现同源的判定：圆形只有「圆心距 + 头像半径 ≤ 节点半径 − 3px」一条（`test/client.test.mjs` 的 `inside()`）。历史：六边形时代要按六条边的法线判定，4 轴 + 4×45° 采样会漏掉斜边（漏过 2.48px）；现在不要退回采样断言。验证方法：把 `inside()` 改回采样，`node --test test/client.test.mjs` 应出现 1 fail。
