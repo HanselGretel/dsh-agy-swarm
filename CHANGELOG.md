@@ -2,6 +2,17 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 1.0.3 · 2026-12-30 · 正式版
+
+**修复本轮代码评审确认的运行时、工具守卫、板与配置及客户端问题；空板协调者可在派工前用只读工具了解任务以写准简报。**
+
+- **运行时 / 路由**：followup 轮次在异步路由预检结束后与提案路径共用同一组取消、开关、换轮与策略复检，已取消的 followup 不再开板；子会话的 aborted/interrupted turn/end 交由 `subagent/end` 统一决定重试或暂停（仅协调者与真实失败终态在此暂停），宿主重试的唤醒帖改为 `@system` 发布；`/swarm tell` 接受已启动的 auditor；`remove()` 对替补验收者继承的显式路由补授权校验（黑名单校验保持）；路由预检以 live adapter 的 `resolveCallConfig` 为准，DSH 模型目录只作参考、不再硬拦截目录外模型；用户取消时间戳只记录当前 active board 的会话，并在换轮、detach、close、dispose 时清理。
+- **工具 / 接缝**：`isolated: true` 检查优先用 `getRegistration('enter_worktree')`，PTC root 下不再误判；程序入口判定兼容 `run_code` 与 `*_run_code`（如 `cua_run_code`），仅当直接工具目录非空且全部为程序入口时放行外层 `run_code`，原生 root、混合/空/异常目录与目录查询失败仍 fail closed；协调者额外拦下 `str_replace_editor`、`session_send_message` 与 `team_task_*`；无仓库轮次的 `no_repo_reason` 在 `swarm_assign` 校验通过后作为 `@system` 通知落板，`swarm_finish` 未重复提供时沿用；`resolveSeamRepo` 末档回退到会话仓库，共享 cwd 的多 worker 轮次不再误判无法推断仓库；seam reflog 改用 `\x1f` 分隔，提交信息含 `|` 时不再漏检 reset/amend。
+- **空板只读规则（1.0.3，用户确认）**：active 板尚无 retained worker/auditor 时，协调者可先用 `read` / `glob` / `grep` / `read_image` 了解任务、写准 brief；读完仍必须 `swarm_assign` 派工，不得把只读当自己实现或回答的许可，写文件、改代码、shell、联网、构建/测试与 `enter_worktree` 等仍被拒绝。PTC 内层嵌套调用按真实工具名重入 guard：只读四个工具放行，工作工具仍拒。
+- **板与配置**：`retire()` 生成的替补验收者 brief 保留原 worker 声明的 acceptance 命令与 verification/residualRisk 约束（未声明验收项时原文不变）；`ownsPath` 按 POSIX 语义折叠 `..`、`//`、`/./` 并把 `..` 钳制在仓根（归一到 `.` 时在冲突检查中覆盖所有路径）；规则自动分配只透传 board 认可的 `worker` / `auditor` 角色，规则中的 auditor 路由（`auditorRoute`）在开板前预检生效，自定义角色标签不进入 plan。
+- **客户端**：`verify: 'self'` 时 coordinator 签收不再在 Web UI 被误报 unverified/unsigned；客户端新增与 `src/facts.js` 规则一致的 `reviewerRoleAllowed`/`isValidReviewer`，恢复票据与未签收报告只把缺失、已退出或无效的验收者视为未签收。
+- **测试与文档**：新增/更新替补验收者简报、ownsPath、规则 auditor 路由、followup 复核、子会话中断结算、`/swarm tell` auditor、remove 替补路由授权、目录/预检、userCancels、工具守卫（空板只读、程序入口、`str_replace_editor`/`team_task_*`）、seam 回退与 reflog、`no_repo_reason`、客户端自验与验收者有效性的回归；README、TESTING.md、docs/ARCHITECTURE.zh.md 同步；`package.json` / `package-lock.json` 升到 1.0.3。
+
 ## 1.0.2 · 2026-12-29 · 正式版
 
 **修复 PTC preset 下协调者空板守卫把 `run_code` 也拒绝导致的死锁：协调者现在能经 `run_code` 调用 `swarm_assign` 创建首位 worker，内层具体工作工具仍被同一守卫拒绝。**
