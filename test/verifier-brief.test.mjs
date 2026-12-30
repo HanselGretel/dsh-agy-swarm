@@ -325,6 +325,29 @@ test('协调者 charter：只派工/判断/协调，不亲自实现、调研、�
   assert.match(coordinator, /In a shared directory \(no branch per worker\) you commit the verified work yourself before finishing/, '共享目录提交协议保留')
 })
 
+// 1.0.3 产品口径（用户确认）：空板协调者可以先用 read/glob/grep/read_image 了解任务，
+// 但只用于拆解与写准 brief，读完后仍必须 swarm_assign 派工，不能拿只读当自己做实现/调研交付的许可。
+test('空板只读例外只用于拆解与写准 brief，读完后仍必须派工', () => {
+  const f = promptHarness()
+  const coordinator = f.prompt(f.rootAgent)
+  assert.match(coordinator, /while the board is still empty \(no retained worker or auditor\), you may use the read-only tools read, glob, grep and read_image to understand the task and write accurate briefs/,
+    '空板只放行四个只读工具，并限定用途是理解任务与写准 brief')
+  assert.match(coordinator, /after those lookups you must still assign the work with swarm_assign/,
+    '读完后仍必须派工')
+  assert.match(coordinator, /never use them to implement a change, research a deliverable, or answer the request yourself/,
+    '不得把只读当成自己做实现/调研交付/回答的许可')
+  assert.match(coordinator, /That scoping never permits writing files, editing code, shells, network access, builds or tests/,
+    '写文件/改代码/shell/联网/构建/测试仍不在空板例外内')
+  // 放行只读不撤销既有的不亲自实现/调研与每条请求必派工约束。
+  assert.match(coordinator, /Do not implement or modify code or files, write tests or documentation, investigate or research/,
+    '不亲自实现/调研的总原则保留')
+  assert.match(coordinator, /EVERY user request — no matter how easy, whether it is a simple question, a lookup or status check, a small change, or a short follow-up — must go to a worker through swarm_assign first/,
+    '每条用户请求仍必须先派工')
+  // worker / verifier 不收协调者专属的例外说明。
+  assert.doesNotMatch(f.prompt(f.workerAgent), /while the board is still empty/)
+  assert.doesNotMatch(f.prompt(f.verifierAgent), /while the board is still empty/)
+})
+
 test('协调者对用户负责：随时汇报进展并用平实语言解释，不编造板上没有的记录', () => {
   const f = promptHarness()
   const coordinator = f.prompt(f.rootAgent)

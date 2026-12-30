@@ -33,7 +33,9 @@ export function repositoryOf(dir) {
  */
 export function rewritesSince(dir, sinceIso) {
   if (!dir) return []
-  const log = spawnSync('git', ['-C', dir, 'reflog', '--date=iso', '-n', '300', '--format=%H|%gs|%cd'],
+  // 分隔符用 ASCII Unit Separator（git 的 %x1f），不用 '|'：reflog 的 %gs 是 commit message，
+  // message 里自带 '|' 时按 '|' 拆分会把时间戳切错位、Date.parse 成 NaN，整条 amend/reset 漏检。
+  const log = spawnSync('git', ['-C', dir, 'reflog', '--date=iso', '-n', '300', '--format=%H%x1f%gs%x1f%cd'],
     { encoding: 'utf8' })
   if (log.status !== 0) return []
   const since = Date.parse(sinceIso)
@@ -44,7 +46,8 @@ export function rewritesSince(dir, sinceIso) {
   const from = since - 999
   const out = []
   for (const line of log.stdout.split('\n')) {
-    const [sha, subject, at] = line.split('|')
+    const [sha, subject, at] = line.split('\x1f')
+    // 空字段（缺 sha / subject / 时间）继续跳过，不拿不完整的记录充当凭据。
     if (!sha || !subject || !at) continue
     const when = Date.parse(at)
     if (Number.isNaN(when) || when < from) continue
@@ -56,15 +59,20 @@ export function rewritesSince(dir, sinceIso) {
   return out
 }
 
-/** 找到凭据该拿去哪个仓库比对：显式指定的优先，其次成员 worktree 的仓根，最后成员 cwd。 */
-export function resolveSeamRepo(members, explicit) {
+/**
+ * 找到凭据该拿去哪个仓库比对：显式指定的优先，其次成员 worktree 的仓根，
+ * 然后成员 cwd（必须真是仓库），最后回退到调用方已算出的会话仓库。
+ * 共享工作目录的多 worker 轮次里成员没有 checkout/cwd，缺了最后一档时
+ * 明明有仓库却会被 verifySeamCommit 判成「推断不出仓库」而误拒收队。
+ */
+export function resolveSeamRepo(members, explicit, fallbackRepo = null) {
   if (explicit) return explicit
   const roots = (members ?? []).map(member => member.checkout?.repositoryRoot).filter(Boolean)
   if (roots.length) return roots[0]
   for (const cwd of (members ?? []).map(member => member.cwd).filter(Boolean)) {
     if (gitOk(cwd, ['rev-parse', '--show-toplevel'])) return cwd
   }
-  return null
+  return fallbackRepo ?? null
 }
 
 /**

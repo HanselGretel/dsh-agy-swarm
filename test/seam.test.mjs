@@ -81,14 +81,19 @@ test('seam: 没有 commit 时原样返回，不去碰 git', () => {
   assert.deepEqual(verifySeamCommit(null, null), null)
 })
 
-test('seam: 仓库推断——显式优先，其次成员 worktree 的仓根', () => {
+test('seam: 仓库推断——显式优先，其次成员 worktree 的仓根，最后会话仓库兜底', () => {
   const members = [
     { cwd: 'N:/not-a-repo' },
     { checkout: { repositoryRoot: 'D:/pi/dsh-agy-swarm' } },
   ]
   assert.equal(resolveSeamRepo(members, 'X:/explicit'), 'X:/explicit')
+  assert.equal(resolveSeamRepo(members, 'X:/explicit', 'D:/pi/dsh-agy-swarm'), 'X:/explicit', '显式路径优先于会话仓库兜底')
   assert.equal(resolveSeamRepo(members, undefined), 'D:/pi/dsh-agy-swarm')
+  assert.equal(resolveSeamRepo(members, undefined, 'N:/session-repo'), 'D:/pi/dsh-agy-swarm', '成员 worktree 仓根优先于会话仓库兜底')
   assert.equal(resolveSeamRepo([{ cwd: 'N:/not-a-repo' }], undefined), null)
+  assert.equal(resolveSeamRepo([{ cwd: 'N:/not-a-repo' }], undefined, 'N:/session-repo'), 'N:/session-repo',
+    '成员没有可用的 checkout/cwd 时用会话仓库兜底（共享 cwd 收队）')
+  assert.equal(resolveSeamRepo([], undefined, 'N:/session-repo'), 'N:/session-repo', '没有成员时也能兜底')
 })
 
 // 0.9.37：reflog 只到秒，轮次开始是毫秒，同一秒内的改写曾被整条漏掉。
@@ -103,6 +108,25 @@ test('seam: 与轮次开始同一秒内的 rewrite 不能漏检', async () => {
     assert.match(hits[0].action, /amend/)
     // 明显早于轮次的历史不该被算进来
     assert.equal(rewritesSince(repo.dir, new Date(Date.now() + 60_000).toISOString()).length, 0)
+  } finally {
+    await repo.dispose()
+  }
+})
+
+// 2026-12：reflog 用 '|' 分隔时，commit message（%gs）里自带 '|' 会把 %cd 切错位，
+// Date.parse 得到 NaN，整条 amend/reset 被静默漏检。改用 %x1f 后必须仍能识别。
+test('seam: commit message 含 | 时 reflog 仍能正确解析出 amend', async () => {
+  const repo = await scratchRepo()
+  try {
+    const since = new Date().toISOString()
+    spawnSync('git', ['commit', '--amend', '-m', 'reword | keep | pipes in message'],
+      { cwd: repo.dir, encoding: 'utf8' })
+    const hits = rewritesSince(repo.dir, since)
+    assert.ok(hits.length >= 1, 'an amend whose subject contains | must not be missed')
+    assert.match(hits[0].action, /\(amend\)/)
+    assert.match(hits[0].action, /reword \| keep \| pipes in message/, 'subject is parsed whole, not split at |')
+    assert.equal(hits[0].sha.length, 7, 'sha still comes from the first field')
+    assert.ok(!Number.isNaN(Date.parse(hits[0].at)), 'the timestamp field is still parseable after a | in the message')
   } finally {
     await repo.dispose()
   }

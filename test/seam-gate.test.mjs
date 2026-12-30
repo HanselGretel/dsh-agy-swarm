@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveSeamRepo, verifySeamCommit } from '../src/seam.js'
+import { repositoryOf, resolveSeamRepo, verifySeamCommit } from '../src/seam.js'
 import { EVENT, byName, openBoard, plan, projection, report, review } from '../src/board.js'
 import { registerSwarmTools } from '../src/tools.js'
 
@@ -166,13 +166,20 @@ test('git 不可用时报 git/仓库问题，不冒充「commit 不存在」', {
   assert.equal(verifySeamCommit({ commit: repo.head, ...evidence }, repo.dir).commitOnHead, true)
 })
 
-test('resolveSeamRepo：显式 > worktree 仓根 > cwd（必须真是仓库）> null', { skip }, () => {
+test('resolveSeamRepo：显式 > worktree 仓根 > cwd（必须真是仓库）> 会话仓库 > null', { skip }, () => {
   const repo = sharedRepo()
   assert.equal(resolveSeamRepo([{ cwd: tempBase() }], 'D:/explicit/path'), 'D:/explicit/path', '显式指定优先')
+  assert.equal(resolveSeamRepo([{ cwd: tempBase() }], 'D:/explicit/path', repo.dir), 'D:/explicit/path', '显式指定优先于会话仓库')
   assert.equal(resolveSeamRepo([{ checkout: { repositoryRoot: repo.dir } }]), repo.dir, 'worktree 仓根优先于 cwd')
+  assert.equal(resolveSeamRepo([{ checkout: { repositoryRoot: repo.dir } }], undefined, 'D:/fallback'), repo.dir,
+    'worktree 仓根优先于会话仓库')
   assert.equal(resolveSeamRepo([{ cwd: repo.dir }]), repo.dir, '成员 cwd 是仓库时可用')
+  assert.equal(resolveSeamRepo([{ cwd: repo.dir }], undefined, 'D:/fallback'), repo.dir, '成员 cwd 仓库优先于会话仓库')
   assert.equal(resolveSeamRepo([{ cwd: tempBase() }]), null, 'cwd 不是仓库时不能拿来比对')
+  assert.equal(resolveSeamRepo([{ cwd: tempBase() }], undefined, repo.dir), repo.dir,
+    '成员没有可用的 checkout/cwd 时回退到会话仓库（共享 cwd 收队不再误拒）')
   assert.equal(resolveSeamRepo([]), null, '没有成员也没有显式路径 → null')
+  assert.equal(resolveSeamRepo([], undefined, repo.dir), repo.dir, '没有成员时也能用会话仓库兜底')
 })
 
 // ---- 端到端：协调者实际调用的那个工具 ----
@@ -207,12 +214,16 @@ function roundBoard(workerFields = {}) {
 }
 
 /** 只实现 swarm_finish 会用到的那部分宿主：注册真实工具，记录 rt.close 收到的收队增量。 */
-function finishHarness(board) {
+function finishHarness(board, options = {}) {
   const root = { id: rootAgent.id, session: { header: {} }, model: { current: () => undefined } }
   const entries = new Map()
   const closed = []
   const ctx = {
     agents: new Map([[root.id, root]]),
+    get(name) {
+      if (name !== 'workingDirectory' || options.workingDirectory === undefined) return undefined
+      return { get: () => options.workingDirectory }
+    },
     tools: { guard() {}, get() { return undefined }, register(tool) { entries.set(tool.name, tool) } },
     systemPrompt: { section() {}, getSectionOrder() { return 10 } },
   }
@@ -274,10 +285,36 @@ test('swarm_finish 从成员 cwd 推断仓库，并据此拒绝旁支 commit', {
 
 // 0.9.29 起 fail-closed：推断不出仓库时收队直接被拒，凭据不落板。
 test('swarm_finish 推断不出仓库时拒绝收队，不沉默放行', { skip }, async () => {
-  const harness = finishHarness(roundBoard())
-  await assert.rejects(harness.finish({ summary: 'Verified.', seam_commit: 'abcdef0',
-    seam_command: evidence.command, seam_output: evidence.output }), /no repository could be inferred/)
-  assert.equal(harness.closed.length, 0, '被拒时不能收队')
+  // 会话工作目录也不是仓库、成员又没有 checkout/cwd：这时才真的「推断不出仓库」。
+  const outside = mkdtempSync(join(tempBase(), 'seam-norepo-'))
+  try {
+    const harness = finishHarness(roundBoard(), { workingDirectory: outside })
+    await assert.rejects(harness.finish({ summary: 'Verified.', seam_commit: 'abcdef0',
+      seam_command: evidence.command, seam_output: evidence.output,
+      no_repo_reason: 'test round with no repository at all' }), /no repository could be inferred/)
+    assert.equal(harness.closed.length, 0, '被拒时不能收队')
+  } finally {
+    rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+// P1-3：共享工作目录的多 worker 轮次里成员没有 checkout/cwd（都是同一目录），
+// 会话仓库本身是可用的，收队时必须回退到它，而不是报「推断不出仓库」误拒。
+test('swarm_finish 共享 cwd：成员没有 checkout/cwd 时回退到会话仓库校验 seam_commit', { skip }, async () => {
+  const repo = makeRepo()
+  try {
+    const harness = finishHarness(roundBoard(), { workingDirectory: repo.dir })
+    await harness.finish({ summary: 'Verified.', seam_commit: repo.head,
+      seam_command: evidence.command, seam_output: evidence.output })
+    assert.equal(harness.closed.length, 1, '共享 cwd 的合并线凭据应当被校验并收队')
+    const fact = harness.closed[0].posts[0].fact
+    assert.equal(fact.commitVerified, true)
+    assert.equal(fact.commitOnHead, true)
+    assert.equal(fact.repo, repositoryOf(repo.dir), 'repo 字段是回退到的会话仓库')
+    assert.equal(resolveSeamRepo([], undefined, repositoryOf(repo.dir)), fact.repo)
+  } finally {
+    repo.cleanup()
+  }
 })
 
 test('revision 表达式（HEAD / 分支名）不能冒充 merge commit', { skip }, async () => {

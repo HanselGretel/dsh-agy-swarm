@@ -49,15 +49,17 @@ function finishHarness(options = {}) {
     return state.board
   }
   append({ open: board })
-  append(plan(state.board, { workers: options.workers ?? [{ name: 'left', brief: 'L' }, { name: 'right', brief: 'R' }] }))
-  const verifier = byName(state.board, 'verifier')
-  for (const name of ['left', 'right']) {
-    const member = () => byName(state.board, name)
-    append({ update: [{ id: member().id, cursor: member().briefNo }] })
-    append(report(state.board, member(), 'done', member().briefNo))
-    append(review(state.board, verifier, { worker: name, report: member().report, verdict: 'pass',
-      evidence: 'Read the diff.', residualRisk: 'Only this path was checked.',
-      verification: [{ claim: 'The delivered diff stays inside the brief.', method: 'inspect', observed: 'Read the diff; scope matches.', outcome: 'confirmed' }] }))
+  if (options.empty !== true) {
+    append(plan(state.board, { workers: options.workers ?? [{ name: 'left', brief: 'L' }, { name: 'right', brief: 'R' }] }))
+    const verifier = byName(state.board, 'verifier')
+    for (const name of ['left', 'right']) {
+      const member = () => byName(state.board, name)
+      append({ update: [{ id: member().id, cursor: member().briefNo }] })
+      append(report(state.board, member(), 'done', member().briefNo))
+      append(review(state.board, verifier, { worker: name, report: member().report, verdict: 'pass',
+        evidence: 'Read the diff.', residualRisk: 'Only this path was checked.',
+        verification: [{ claim: 'The delivered diff stays inside the brief.', method: 'inspect', observed: 'Read the diff; scope matches.', outcome: 'confirmed' }] }))
+    }
   }
 
   const tools = new Map()
@@ -77,13 +79,15 @@ function finishHarness(options = {}) {
   const rt = {
     locate: agent => agent === root ? { root, board: live(), member: { role: 'coordinator', state: 'waiting', name: 'coordinator' } } : undefined,
     roundNote: () => '', current: () => live(), validateAssignments() {},
-    async publish() {}, async remove() {}, async validateRoute() {}, async resolveDefaultRoute() { return { origin: 'inherited' } },
+    async publish(_root, _id, delta) { append(delta) },
+    async remove() {}, async validateRoute() {}, async resolveDefaultRoute() { return { origin: 'inherited' } },
     require(agent) { return { root, board: live(), member: { role: 'coordinator', state: 'waiting', name: 'coordinator' } } },
     close(_root, _board, delta) { closed.push(delta) },
   }
   registerSwarmTools(ctx, rt, { mode: { enabled: () => true }, auto: null })
   const exec = { agent: root, signal: { throwIfAborted() {} } }
-  return { tool: tools.get('swarm_finish'), tools, exec, closed }
+  return { tool: tools.get('swarm_finish'), tools, exec, closed, append, board: live,
+    assign: tools.get('swarm_assign') }
 }
 
 test('swarm_finish 工具：无凭据拒绝，真实 commit 放行并落 commitVerified', { skip: hasGit ? false : 'git unavailable' }, async () => {
@@ -202,5 +206,56 @@ test('收队时发现本轮出现过 reset/amend，就必须交代', async () =>
     assert.match(h.closed[0].posts.at(-1).fact.rewriteReason, /the amend was mine/)
   } finally {
     await repo.dispose()
+  }
+})
+
+// P1-3：共享 cwd 的多 worker 轮次（成员没有各自 checkout/cwd）收队时，
+// seam_commit 必须用会话仓库兜底校验，而不是报「推断不出仓库」。
+test('共享目录收队：成员没有 checkout/cwd 时用会话仓库校验 seam_commit', { skip: hasGit ? false : 'git unavailable' }, async () => {
+  const repo = await scratchRepo()
+  try {
+    const h = finishHarness({ workingDirectory: repo.dir })
+    await h.tool.execute({ summary: 'done', seam_commit: repo.head,
+      seam_command: 'node seam.mjs', seam_output: 'ok' }, h.exec)
+    assert.equal(h.closed.length, 1, '共享 cwd 的合并线凭据应被接受并收队')
+    const fact = h.closed[0].posts.at(-1).fact
+    assert.equal(fact.commitVerified, true)
+    assert.equal(fact.commitOnHead, true)
+    assert.ok(typeof fact.repo === 'string' && fact.repo.length > 0, 'finish fact records the fallback repo')
+  } finally { await repo.dispose() }
+})
+
+// P2-2：swarm_assign 校验通过的 no_repo_reason 必须真的落进 board（@system notice），
+// swarm_finish 在无仓库且未重复传 no_repo_reason 时复用这条已记录的理由。
+test('派活时记录的 no_repo_reason 落板，收队未重复提供时复用', { skip: hasGit ? false : 'git unavailable' }, async () => {
+  const outside = mkdtempSync(join(tmpdir(), 'whale-assign-reason-'))
+  try {
+    const h = finishHarness({ workingDirectory: outside, empty: true })
+    const reason = 'read-only research round, no files changed'
+    await h.assign.execute({ title: 't', verify: 'self',
+      workers: [{ name: 'scout', brief: 'Inspect the repository and report facts.' }],
+      no_repo_reason: reason }, h.exec)
+    const notice = h.board().posts.find(post => post.from === 'system' && post.kind === 'notice'
+      && post.text.includes(reason))
+    assert.ok(notice, 'swarm_assign publishes the reason as a @system notice on the board')
+    assert.match(notice.text, /^No-repository round: /)
+    const worker = byName(h.board(), 'scout')
+    // brief 编号不因这条追加的通知改变：briefNo 仍指向真正的 brief 帖。
+    assert.equal(h.board().posts.find(post => post.no === worker.briefNo)?.fact?.type, 'brief')
+    // 让 worker 按真实板流程报到并 self 验收，随后收队不传 no_repo_reason。
+    h.append({ update: [{ id: worker.id, cursor: worker.briefNo }] })
+    h.append(report(h.board(), worker, 'delivered read-only analysis', worker.briefNo))
+    const reported = byName(h.board(), 'scout')
+    h.append(review(h.board(), byName(h.board(), 'coordinator'), {
+      worker: 'scout', report: reported.report, verdict: 'pass', evidence: 'Read the report.',
+      residualRisk: 'Only the stated scope was checked.',
+      verification: [{ claim: 'The report matches the brief.', method: 'inspect',
+        observed: 'Read the report and brief; they match.', outcome: 'confirmed' }],
+    }))
+    await h.tool.execute({ summary: 'done', seam_skip_reason: 'single-module read-only analysis, no shared interface' }, h.exec)
+    assert.equal(h.closed.length, 1, 'finish succeeds using the assign-time no_repo_reason')
+    assert.equal(h.closed[0].posts.at(-1).fact.noRepoReason, reason)
+  } finally {
+    rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
