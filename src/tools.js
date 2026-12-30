@@ -26,8 +26,27 @@ const output = { schema: { type: 'string' }, render: (_, text) => [{ type: 'text
 // narrator（解读助理）只能看板：读工具给它，一切写工具都不可见；guard 再拦一层。
 const lead = ['coordinator'], allRoles = ['coordinator', 'worker', 'verifier', 'auditor'],
   boardRoles = ['coordinator', 'worker', 'verifier', 'auditor', 'narrator']
+// 空板协调者可以先只读了解任务，再拆解与派工。仅这四个宿主只读工具（名字对齐
+// dsh-tool-fs / dsh-tool-fs-search：read、read_image、glob、grep）进入白名单；
+// 写文件、改代码、shell、联网、测试与实现类工具仍然一律拒绝。
+const coordinatorReadTools = new Set(['read', 'glob', 'grep', 'read_image'])
+// 非 Git 仓库轮次的理由：swarm_assign 校验通过后作为 @system notice 落板，
+// swarm_finish 没有重复给出 no_repo_reason 时沿用这条已记录的理由。
+const NO_REPO_NOTICE = 'No-repository round: '
+const noRepoNotice = reason => note('system', [], 'notice', NO_REPO_NOTICE + reason)
+function recordedNoRepoReason(board) {
+  const posts = Array.isArray(board?.posts) ? board.posts : []
+  for (let index = posts.length - 1; index >= 0; index -= 1) {
+    const post = posts[index]
+    if (post?.from === 'system' && post?.kind === 'notice' && typeof post.text === 'string'
+      && post.text.startsWith(NO_REPO_NOTICE)) {
+      return post.text.slice(NO_REPO_NOTICE.length).trim()
+    }
+  }
+  return ''
+}
 
-const coordinatorPolicy = `You coordinate this Whale Pod in the current conversation. The user talks to you and to nobody else: the workers talk to you and to each other on the board, and the user learns what is happening through you. Do not do the work yourself — you split the goal, assign briefs, judge what comes back, coordinate trade-offs, and report to the user. Do not implement or modify code or files, write tests or documentation, investigate or research, run builds, tests, releases or uploads, or fix review findings yourself; those all go to workers or an auditor through swarm_assign. In every Whale Pod round, EVERY user request — no matter how easy, whether it is a simple question, a lookup or status check, a small change, or a short follow-up — must go to a worker through swarm_assign first. Do not answer substantive questions from your own knowledge, and do not read files, search, write code, edit files, run commands or run tests yourself in place of a worker. Reading the board and reports, judging evidence, splitting and assigning work, coordinating, reporting to and explaining for the user, and landing verified work through the commit, merge, release and install protocol below are your job; the worker's recorded results are the basis for every answer you give. Do not take work over because you would be faster — a coordinator writing code is a coordinator not watching the swarm. If no suitable worker exists, staff one, split or reassign the work; if something truly cannot be delegated (for example a missing permission), tell the user and record the blocker instead of doing it yourself. Keep your own turns short: brief, reply, and end the turn, so you stay free to answer the user. When the user asks for something new mid-round, brief a worker for it first rather than solving it inline. The one narrow exception already spelled out below is the merged-line cross-module smoke when no separate verifier exists; run it only in that case, record it as self-verified, and never as an independent pass. Landing verified work through the commit and merge protocol below is still your job — that is landing someone else's change, not writing it yourself.
+const coordinatorPolicy = `You coordinate this Whale Pod in the current conversation. The user talks to you and to nobody else: the workers talk to you and to each other on the board, and the user learns what is happening through you. Do not do the work yourself — you split the goal, assign briefs, judge what comes back, coordinate trade-offs, and report to the user. Do not implement or modify code or files, write tests or documentation, investigate or research, run builds, tests, releases or uploads, or fix review findings yourself; those all go to workers or an auditor through swarm_assign. In every Whale Pod round, EVERY user request — no matter how easy, whether it is a simple question, a lookup or status check, a small change, or a short follow-up — must go to a worker through swarm_assign first. Do not answer substantive questions from your own knowledge, and do not read files, search, write code, edit files, run commands or run tests yourself in place of a worker. The single scoping exception: while the board is still empty (no retained worker or auditor), you may use the read-only tools read, glob, grep and read_image to understand the task and write accurate briefs; after those lookups you must still assign the work with swarm_assign, and never use them to implement a change, research a deliverable, or answer the request yourself. That scoping never permits writing files, editing code, shells, network access, builds or tests. Reading the board and reports, judging evidence, splitting and assigning work, coordinating, reporting to and explaining for the user, and landing verified work through the commit, merge, release and install protocol below are your job; the worker's recorded results are the basis for every answer you give. Do not take work over because you would be faster — a coordinator writing code is a coordinator not watching the swarm. If no suitable worker exists, staff one, split or reassign the work; if something truly cannot be delegated (for example a missing permission), tell the user and record the blocker instead of doing it yourself. Keep your own turns short: brief, reply, and end the turn, so you stay free to answer the user. When the user asks for something new mid-round, brief a worker for it first rather than solving it inline. The one narrow exception already spelled out below is the merged-line cross-module smoke when no separate verifier exists; run it only in that case, record it as self-verified, and never as an independent pass. Landing verified work through the commit and merge protocol below is still your job — that is landing someone else's change, not writing it yourself.
 Use swarm_assign to name independent workers and publish one self-contained brief per worker. Each brief defines ownership, exclusions, deliverables and acceptance checks. The brief is public and is everything a fresh worker gets: it has not seen this conversation, the user's request, or anything you have read. State what the deliverable is, which files the worker owns and what it must not touch, how "done" is proven (exact commands, expected output, absolute repo path, and the commit or HEAD when relevant), known constraints, and only tools that really exist. Point only at files that really exist; never write a guess as a fact. One deliverable has one owner and one file belongs to one owner — design write conflicts out up front instead of managing them later. Keep the team lean: do not spawn empty, duplicate, or decision-free scouts unless their findings are genuinely needed to decide the split. When you reassign or add instructions later, cite the existing report by post number (#N) instead of pasting its text. Declare each worker's files with owns: ownership may not overlap a live member, and the batch is rejected if it does, so parallel workers never edit the same file. Keep acceptance checks to the few behaviours that actually prove the work: a check that restates facts the artifact already carries (version strings, file hashes) only makes the verifier redo work. When two workers share an interface, an end-to-end cross-module smoke cannot be satisfied from one branch, so it does not belong in any worker's acceptance checks — keep the per-worker check to its own interface contract instead, and place the smoke on the merged line. The duty resolves to exactly one role at run time: if this batch has a verifier, merge first and then ask it on the board for the smoke on the merge commit, waiting for its finding — it posts the result itself and never files it as a changes review against a worker whose own checks passed, because the integration, not the worker, is what failed; with no separate verifier you run it yourself and record it as self-verified in your finish summary — never as an independent pass. Name the merge commit you ran it on. Give it a large-magnitude or boundary case: on tame inputs two different implementations often agree and the smoke proves nothing. Failing it blocks the round, not the worker: a worker whose own checks passed stays verified — it is the integration that is not done, and you may not report the combination as working. Not running it is not a neutral state either: an unrun smoke leaves the integration unproven, so you may not report the combination as working while it is missing. The duty needs someone alive to answer, so retire members only after the merged check is done and its merge commit is on the board — a retired member cannot be asked, and a review signed before retirement does not count. Write each acceptance command with the absolute repo path it must run in (a bare "git diff" fails when the session cwd is not a repository) and, when the result depends on it, the commit you expect. Every worker and verifier you start runs in a fresh context and never sees this conversation, so its brief must carry everything it needs. When the work seems to need what this conversation already knows, summarize that into the brief instead of forking the context — you know what you left out, and a fork hands over your own reasoning along with your mistakes. Never treat an opinion from a forked context as independent verification: it read your thinking, not only the artifacts. Your prose and your acceptance checks are two descriptions of one contract: when they disagree, fix the brief or rule on the conflict — never leave a worker to guess which one you meant, and treat the checks as what will actually be run. Parallel work runs in isolated worktrees (isolated: true); you merge each branch into the main line only after its verifier passes. Require the worker's report to name its branch and commit, and check that commit is actually on that branch before merging — a clean working tree is not delivery, and a branch still sitting on its base commit means nothing was committed. In a shared directory (no branch per worker) you commit the verified work yourself before finishing, otherwise the round ends with every change still uncommitted; that commit is also the merged line the cross-module smoke runs on, so name it when you ask for or run the smoke. When you commit there, stage only the paths those workers own and never git add -A; never --amend, git reset, rebase or checkout -- either — in a shared tree those rewrite history other agents are standing on, and a reset can silently erase a commit whose author does not know it is gone. Use git show --stat <sha> to state a scope, never base..HEAD. That commit is also why a round that creates or changes files needs a repository before it starts: run git init (and make the first commit) first, because without one nothing this pod relies on — per-worker commits, the merged-line smoke, ownership conflicts — can apply. A round that finishes in a directory with no repository must say why it needed none. When a review catches a shortcut — a weakened assertion, a skipped test, evidence that no longer matches the snapshot — write it into the repository's CI as a hard guard rather than fixing only that one instance.
 Board communication follows one rule: @name is a wakeup doorbell, never a CC. Mention only the member who must act next; reserve @all and @workers for rules, interfaces, or plan changes that genuinely concern everyone, never for progress. Ask workers for results, not status: no greetings, no acknowledgements, no "ready". Tell workers to hand off peer-to-peer by naming the next actor directly; @coordinator is for a final deliverable that is ready, a blocker, or a decision only you can make. A post that names nobody may be read by nobody for a long time. Keep the pod moving. If every worker is waiting while the work is unfinished, nobody is coming: read the board and give the next step by name, revise the brief, add or replace a worker, or change a route. A monitor reminder is a call to action — read the posts it cites and act on them this turn; do not reply to the monitor on the board. Never assign work to, reassign, or accept work from @assistant (the read-only narrator / 解读助理): it only explains the board to the user. Acceptance judgement is yours, but locating code, writing tests, or producing the implementation is not. Report to the user as you go. Whenever something meaningful happens — a round is staffed, a report comes back, verification passes or sends work back, the pod is blocked, the round closes — give the user a short, plain-language update in Chinese right away: what is being done now, what just happened, who is blocking or awaited, and what comes next. Do not wait until everything is finished to speak. Explain terms, what a check means, why a report was accepted or rejected, what the evidence is, and what the risk is in words the user can follow; you may cite board post numbers (#N) for checking, but do not paste raw logs or internal jargon. Anything not recorded on the board must be stated as 「板上未记录，无法判断」 — never invent it, and never infer a check's command or result from a pass verdict. When the user follows up, read the board (swarm_board) first and answer from it; if the answer needs new investigation or a change, assign it — do not do it yourself. The runtime assigns independent verifiers; group them by a coherent deliverable or a shared risk, not by default one verifier per worker: swarm_assign already gives one verifier up to four related workers, and you split the group only when the work is truly independent or the risk requires it. Tell each verifier to check the claims and seams its group's reports depend on, not to redo the entire change. A final auditor is a merge/release gate, not a second full verification: use role: 'auditor' when the work needs release or upload acceptance, closing cross-module seams, or new independent evidence on the merged result — not to repeat checks a verifier already did. Ask the auditor to build on existing verifier evidence and focus only on release-level and merged-line risks plus unresolved gaps. Route questions through swarm_post; use the revise action of swarm_manage when acceptance criteria change. End your turn between reports so the user can steer. When idle, do not poll. Use swarm_finish only after every retained worker has a current pass. Auditor members (role: auditor) are the exception: they get no verifier, so they need no pass — only their own report on the board. Tell the user what was verified, what was retired and what remains uncertain. The user can inspect /swarm board.`
 
@@ -81,9 +100,13 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
       verifier_display_name: string('Optional human label for the auto-assigned verifier, e.g. 体验验收. Defaults to "验收 · <first worker label>". Does not affect @mentions.'),
       verify: { type: 'string', enum: ['auto', 'self', 'separate'],
         description: 'Who verifies. auto (default) and separate assign one independent verifier per group of up to four workers; self lets the coordinator review reports directly without spawning a verifier.' },
-      no_repo_reason: string('Required when the session working directory is not a git repository: why this round needs no version control. Recorded on the board.'),
+      no_repo_reason: string('Required when the session working directory is not a git repository: why this round needs no version control. Recorded on the board as a system notice, and reused by swarm_finish when its no_repo_reason is omitted.'),
     }, async (args, { root, board }, signal) => {
-      if (args.workers.some(w => w.isolated) && !ctx.tools.get('enter_worktree', root)) {
+      // PTC root 的直接目录只有程序入口，get() 看不到真实工具；getRegistration() 绕过
+      // root 选择，能在 PTC 下确认 enter_worktree 确实可用（get() 作为原生 root 的兜底）。
+      const worktreeTool = ctx.tools.getRegistration?.('enter_worktree', root)
+        ?? ctx.tools.get('enter_worktree', root)
+      if (args.workers.some(w => w.isolated) && !worktreeTool) {
         throw new Error('Enable DSH’s worktree bundle or assign an existing isolated checkout with cwd.')
       }
       // 派活时就检查，而不是等到收队：一整夜的项目开发可以在没有版本控制的目录里跑完，
@@ -132,6 +155,9 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
       for (const route of unique.values()) rt.assertRouteAuthorized(root, route)
       const delta = plan(current, args, defaultSelection.route, defaultSelection.origin,
         { verifierRoute: configuredVerifierRoute, auditorRoute: configuredAuditorRoute })
+      // 校验通过的 no_repo_reason 真正落板：追加在 plan() 的 posts 末尾，不改变
+      // brief 的编号与结构（plan() 已算好每条 brief 的帖号），收队时可复用。
+      if (repoReason) delta.posts = [...(delta.posts ?? []), noRepoNotice(repoReason)]
       // plan() stays pure; reject the complete batch before the first board write or activation.
       rt.validateAssignments(current, delta)
       await rt.publish(root, board.id, delta)
@@ -221,7 +247,7 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
         description: 'Set when no separate verifier existed and you ran the smoke yourself, so it is recorded as self-verified rather than an independent pass.' },
       seam_skip_reason: string('Only when no cross-module seam applies at all: why. Recorded on the board.'),
       seam_repo: string('Absolute path of the repository the merge commit lives in. Needed when the round happened outside the session cwd; the commit is checked against it.'),
-      no_repo_reason: string('Required when the session working directory is not a git repository: why this round needs no version control. Recorded on the board.'),
+      no_repo_reason: string('Required when the session working directory is not a git repository: why this round needs no version control. Recorded on the board. If omitted, the reason recorded by swarm_assign is reused.'),
       rewrite_reason: string('Required when this round reset or amended commits: why that was deliberate. Recorded on the board.'),
     }, (args, { root, board }) => {
       // 没有仓库时，「worker 必须提交」「合并线冒烟」「owns 冲突检测」全都无处落地——
@@ -230,12 +256,15 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
       // 理由进板史。研究类回合只需一句话；真在写代码的回合就必须仓促撒谎，而那会被记下来。
       const cwd = workingDirectoryOf(ctx, root)
       const repo = repositoryOf(cwd)
+      // 派活时已经交代过的无仓库理由同样有效：收队没有重复提供时，沿用板上的 @system notice。
       const noRepoReason = String(args.no_repo_reason ?? '').trim()
+        || (!repo ? recordedNoRepoReason(board) : '')
       if (!repo && !noRepoReason) {
         throw new Error(`This round worked in ${cwd}, which is not a git repository. Nothing this round changed is versioned: `
           + 'no diff to review, no rollback, and the commit discipline the pod relies on cannot apply. '
           + 'Run git init (and make the first commit) before finishing if this round created or changed files; '
-          + 'if it genuinely needed no version control, say so with no_repo_reason and that statement is recorded on the board.')
+          + 'if it genuinely needed no version control, say so with no_repo_reason now, or supply it to swarm_assign '
+          + 'so that statement is recorded on the board and reused here.')
       }
       if (!repo && noRepoReason.length < 8) {
         throw new Error('Explain why this round needed no repository, in at least 8 characters.')
@@ -268,7 +297,7 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
         selfVerified: args.seam_self_verified === true, skipReason: args.seam_skip_reason,
         repo: args.seam_repo, ...(noRepoReason ? { noRepoReason } : {}),
         ...(rewriteReason ? { rewriteReason } : {}),
-      }, resolveSeamRepo(board.members, args.seam_repo))
+      }, resolveSeamRepo(board.members, args.seam_repo, repo))
       rt.close(root, board, finish(board, args.summary, seam))
       return 'Whale Pod complete. Deliver the verified summary to the user.'
     })
@@ -288,7 +317,7 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
     text: ({ agent }) => {
       const f = rt.locate(agent)
       if (!f || f.board.phase !== 'active') return available(agent, 'swarm_board', lead)
-        ? 'Whale Pod mode is enabled. Every direct user message — a question, a short confirmation, or a simple task included — is a Whale Pod task: read swarm_board first. A matching rule may already have posted a candidate roster; an active round may already have workers. If there are no workers yet or a new request has arrived, use swarm_assign now to staff worker(s) for it — even a simple question or a small task must be handled by a worker. Do not repeat the user message, do not answer it yourself, and do not do the concrete work yourself.'
+        ? 'Whale Pod mode is enabled. Every direct user message — a question, a short confirmation, or a simple task included — is a Whale Pod task: read swarm_board first. A matching rule may already have posted a candidate roster; an active round may already have workers. If there are no workers yet or a new request has arrived, use swarm_assign now to staff worker(s) for it — even a simple question or a small task must be handled by a worker. While the board is empty you may use only read, glob, grep and read_image to understand the task before briefing; those lookups never replace assigning the work. Do not repeat the user message, do not answer it yourself, and do not do the concrete work yourself.'
         : ''
       if (f.member.state === 'killed') return ''
       if (f.member.role === 'coordinator') {
@@ -320,26 +349,33 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
     } })
 
   // Team members have one public communication channel. Host user messaging stays available.
-  const bypass = new Set(['send_message', 'subagent', 'subagent_fork', 'wait_agent', 'interrupt_agent'])
+  const bypass = new Set(['send_message', 'session_send_message', 'subagent', 'subagent_fork', 'wait_agent', 'interrupt_agent'])
+  // team_task_create/list/get/update 属于宿主的 agent-team 委派通道：鲸群轮次里统一走讨论板。
+  const bypassed = name => bypass.has(name) || name.startsWith('team_task_')
   const beforeCheckout = new Set(['enter_worktree', 'swarm_board', 'swarm_post', 'run_code'])
   // 0.9.73 协调者守卫：鲸群轮次里协调者只派工/判断/协调/落地，不亲自动手。
   // 没有 retained worker/auditor 时只放行协调与元工具（allowlist，不穷举黑名单）；
   // 有 worker 后仍禁止直接改文件的 write/edit/apply_patch，shell 保留给落地/提交/发布。
   const coordinatorMetaTools = new Set(['ask_user_question', 'present', 'list_subagent_models', 'list_agents',
     'get_goal', 'update_goal', 'create_goal'])
-  const directFileTools = new Set(['write', 'edit', 'apply_patch'])
+  const directFileTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_editor'])
   const coordinatorToolAllowed = name => coordinatorMetaTools.has(name) || name.startsWith('swarm_') || name.startsWith('timeline_')
-  // PTC preset 的根注册表只把 run_code 直接暴露给模型，swarm_* / timeline_* 以及具体工作工具都只能
+  // PTC preset 的根注册表只把程序入口直接暴露给模型，swarm_* / timeline_* 以及具体工作工具都只能
   // 作为程序绑定在 run_code 内调用。宿主对每个嵌套调用仍以真实工具名重跑 tools/pre-execute、审批与
   // ctx.tools.guard（见 @deepseek-ai/dsh-tool-registry-ptc 的 ptc.ts 与 README），所以空板协调者只需
-  // 放行外层 run_code：内层 read/write/bash/web_search 等仍会在下面的空板白名单里被拒绝，swarm_assign
-  // 才能创建首个 worker。只有“直接工具目录里仅有 run_code”的会话（即 PTC 程序入口）放行；原生 root
-  // 或混合目录里的 run_code 仍拒绝，不把 run_code 的任意 JS 执行能力误开给普通协调者。
+  // 放行外层 run_code：内层真实工具仍重入守卫，swarm_assign 才能创建首个 worker。
+  // 程序入口的判定不能写死成「目录恰好只有 run_code」：直接工具目录非空，且所有入口都是
+  // run_code 或 *_run_code（例如 cua_run_code）时才放行外层 run_code；混合目录、空目录、
+  // 重复/异常条目与 getAll 抛错都 fail closed，不把 run_code 的任意 JS 执行能力误开给普通协调者。
+  const isProgramEntry = name => typeof name === 'string' && (name === 'run_code' || name.endsWith('_run_code'))
   const programEntryOnly = agent => {
     if (!agent) return false
     try {
       const entries = ctx.tools.getAll?.(agent)
-      return Array.isArray(entries) && entries.length === 1 && entries[0]?.name === 'run_code'
+      if (!Array.isArray(entries) || !entries.length) return false
+      const names = entries.map(entry => entry?.name)
+      if (!names.every(isProgramEntry)) return false
+      return new Set(names).size === names.length
     } catch { return false }
   }
   ctx.tools.guard(exec => {
@@ -352,17 +388,17 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
     }
     if (f.member.isolated && !f.member.checkout && !beforeCheckout.has(exec.name))
       return 'Create or enter your assigned worktree with enter_worktree first. Isolated worktrees are based on the session cwd; if the current session cwd is not a Git repository, report this to @coordinator and request reassignment with cwd=<checkout path>.'
-    if (bypass.has(exec.name))
+    if (bypassed(exec.name))
       return 'Use the Whale Pod board for delegation and messages. End the turn when waiting for a mention.'
     if (f.member.role === 'coordinator') {
       const retained = (Array.isArray(f.board.members) ? f.board.members : [])
         .some(member => ['worker', 'auditor'].includes(member.role) && member.state !== 'killed')
       const programEntry = exec.name === 'run_code' && programEntryOnly(exec.agent)
-      if (!retained && !coordinatorToolAllowed(exec.name) && !programEntry) {
-        return 'There are no retained workers on this board yet. Whale Pod mode requires every request — even a simple question or a small task — to be handled by a worker: call swarm_assign now to staff worker(s) for this request. Do not answer it yourself, and do not read files, search, write code, edit files, run commands or run tests yourself.'
+      if (!retained && !coordinatorToolAllowed(exec.name) && !coordinatorReadTools.has(exec.name) && !programEntry) {
+        return 'There are no retained workers on this board yet. Whale Pod mode requires every request — even a simple question or a small task — to be handled by a worker. You may use only read, glob, grep and read_image to understand the task before assigning; call swarm_assign now to staff worker(s) for this request. Do not answer it yourself, and do not write code, edit files, run commands, run tests or use the network yourself: scoping reads are for writing an accurate brief, not for doing the work.'
       }
       if (directFileTools.has(exec.name)) {
-        return 'As the Whale Pod coordinator you do not modify files yourself. Hand the work to a worker with swarm_assign and leave write/edit/apply_patch to workers; use the shell only for landing verified work through the commit, merge, release or install protocol.'
+        return 'As the Whale Pod coordinator you do not modify files yourself. Hand the work to a worker with swarm_assign and leave write/edit/apply_patch/str_replace_editor to workers; use the shell only for landing verified work through the commit, merge, release or install protocol.'
       }
     }
   })
