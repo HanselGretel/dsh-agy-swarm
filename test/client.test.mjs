@@ -2812,6 +2812,105 @@ test('delivery details and handoff share verified brief-report-review facts', ()
   assert.match(pure.deliverySummary(board, worker), /Reviewer: @verifier/)
 })
 
+test('verify:self coordinator review is reported as a review, never as unverified or unsigned', () => {
+  const coordinator = { id: 'root', name: 'coordinator', role: 'coordinator', state: 'working', brief: '' }
+  const worker = { id: 'worker-id', name: 'tester', role: 'worker', brief: 'Test packages', briefNo: 2,
+    state: 'waiting', started: true, cursor: 3, report: 3, verdict: 'pending', reviewer: 'coordinator' }
+  const posts = [
+    { no: 1, at: '2026-12-10T00:00:00Z', from: 'user', to: ['coordinator'], kind: 'goal', text: 'Test the UI' },
+    { no: 2, at: '2026-12-10T00:01:00Z', from: 'coordinator', to: ['tester'], kind: 'brief', text: 'Test packages',
+      fact: { type: 'brief', memberId: 'worker-id', brief: 'Test packages', reviewer: 'coordinator' } },
+    { no: 3, at: '2026-12-10T00:02:00Z', from: 'tester', to: ['coordinator'], kind: 'report', text: 'All tests pass',
+      fact: { type: 'report', memberId: 'worker-id', briefNo: 2, reviewer: 'coordinator' } },
+  ]
+  const board = { id: 'board-id', title: 'Test', objective: 'Test the UI', phase: 'active', members: [coordinator, worker], posts }
+  const history = pure.indexHistory(board)
+  assert.equal(pure.memberBlockInfo(board, worker, history).reason, 'review')
+  assert.deepEqual({ ...pure.nextRoundAction(board, [worker], history) }, { key: 'review', value: 'coordinator' },
+    'a pending report in verify:self is waiting for the coordinator, not an unverified anomaly')
+  assert.equal(pure.handoffItems(board, history).length, 0,
+    'a self-verified pending report must not be listed as an unsigned gap')
+
+  // The coordinator signs the report exactly as board.review() records it.
+  const review = { no: 4, at: '2026-12-10T00:03:00Z', from: 'coordinator', to: ['coordinator'], kind: 'review',
+    text: '@tester #3 [pass] checked',
+    fact: { type: 'review', memberId: 'worker-id', workerName: 'tester', reviewerId: 'root', briefNo: 2, reportNo: 3,
+      verdict: 'pass', evidence: 'checked', residualRisk: 'No browser smoke run.',
+      verification: [{ claim: 'tests pass', method: 'rerun', observed: 'all green', outcome: 'confirmed' }] } }
+  const acceptedWorker = { ...worker, verdict: 'pass' }
+  const accepted = { ...board, members: [coordinator, acceptedWorker], posts: [...posts, review] }
+  const acceptedHistory = pure.indexHistory(accepted)
+  assert.equal(pure.recordedVerdict(acceptedWorker, acceptedHistory.forMember(acceptedWorker)), 'pass')
+  assert.equal(pure.handoffItems(accepted, acceptedHistory).length, 0,
+    'a report accepted by the coordinator is no longer pending or unsigned')
+  assert.deepEqual({ ...pure.nextRoundAction(accepted, [acceptedWorker], acceptedHistory) }, { key: 'finish' })
+})
+
+test('verify:self does not widen review eligibility to other roles or killed reviewers', () => {
+  const coordinator = { id: 'root', name: 'coordinator', role: 'coordinator', state: 'waiting', brief: '' }
+  const goal = { no: 1, at: '2026-12-10T00:00:00Z', from: 'user', to: ['coordinator'], kind: 'goal', text: 'Test the UI' }
+  const brief = reviewer => ({ no: 2, at: '2026-12-10T00:01:00Z', from: 'coordinator', to: ['tester'], kind: 'brief',
+    text: 'Test packages', fact: { type: 'brief', memberId: 'worker-id', brief: 'Test packages', reviewer } })
+  const report = reviewer => ({ no: 3, at: '2026-12-10T00:02:00Z', from: 'tester', to: [reviewer], kind: 'report',
+    text: 'All tests pass', fact: { type: 'report', memberId: 'worker-id', briefNo: 2, reviewer } })
+  const selfWorker = { id: 'worker-id', name: 'tester', role: 'worker', brief: 'Test packages', briefNo: 2,
+    state: 'waiting', started: true, cursor: 3, report: 3, verdict: 'pending', reviewer: 'coordinator' }
+
+  // A separate verifier keeps the normal independent review path.
+  const liveVerifier = { id: 'verifier-id', name: 'verifier', role: 'verifier', state: 'waiting', report: 0, verdict: 'pending' }
+  const separateWorker = { ...selfWorker, reviewer: 'verifier' }
+  const separateBoard = { phase: 'active', members: [coordinator, liveVerifier, separateWorker],
+    posts: [goal, brief('verifier'), report('verifier')] }
+  const separateHistory = pure.indexHistory(separateBoard)
+  assert.deepEqual({ ...pure.nextRoundAction(separateBoard, [separateWorker], separateHistory) },
+    { key: 'review', value: 'verifier' })
+  const separateItems = pure.handoffItems(separateBoard, separateHistory)
+  assert.deepEqual(Array.from(separateItems, item => item.member.name), ['verifier'])
+  assert.deepEqual(Array.from(separateItems[0].unsignedReports), [3])
+
+  // With an independent verifier assigned, the coordinator cannot sign in its place.
+  const forgedReview = { no: 4, at: '2026-12-10T00:03:00Z', from: 'coordinator', to: ['coordinator'], kind: 'review',
+    text: '@tester #3 [pass] checked',
+    fact: { type: 'review', memberId: 'worker-id', workerName: 'tester', reviewerId: 'root', briefNo: 2, reportNo: 3,
+      verdict: 'pass', evidence: 'checked', residualRisk: 'No browser smoke run.',
+      verification: [{ claim: 'tests pass', method: 'rerun', observed: 'all green', outcome: 'confirmed' }] } }
+  const forgedWorker = { ...separateWorker, verdict: 'pass' }
+  const forgedBoard = { ...separateBoard, members: [coordinator, liveVerifier, forgedWorker],
+    posts: [goal, brief('verifier'), report('verifier'), forgedReview] }
+  const forgedHistory = pure.indexHistory(forgedBoard)
+  assert.equal(pure.recordedVerdict(forgedWorker, forgedHistory.forMember(forgedWorker)), 'unverified')
+  assert.equal(pure.nextRoundAction(forgedBoard, [forgedWorker], forgedHistory).key, 'unverified')
+
+  // The coordinator role is required, not just the alias "coordinator".
+  const roleBoard = { phase: 'active', members: [{ ...coordinator, role: 'monitor' }, selfWorker],
+    posts: [goal, brief('coordinator'), report('coordinator')] }
+  const roleHistory = pure.indexHistory(roleBoard)
+  assert.deepEqual({ ...pure.nextRoundAction(roleBoard, [selfWorker], roleHistory) }, { key: 'unverified', value: 'tester' })
+  const roleItems = pure.handoffItems(roleBoard, roleHistory)
+  assert.equal(roleItems.length, 1)
+  assert.deepEqual(Array.from(roleItems[0].unsignedReports), [3])
+
+  // A killed coordinator can no longer verify a self-mode report.
+  const deadBoard = { phase: 'active', members: [{ ...coordinator, state: 'killed' }, selfWorker],
+    posts: [goal, brief('coordinator'), report('coordinator')] }
+  const deadHistory = pure.indexHistory(deadBoard)
+  assert.deepEqual({ ...pure.nextRoundAction(deadBoard, [selfWorker], deadHistory) }, { key: 'unverified', value: 'tester' })
+  const deadItems = pure.handoffItems(deadBoard, deadHistory)
+  assert.equal(deadItems.length, 1)
+  assert.deepEqual(Array.from(deadItems[0].unsignedReports), [3])
+
+  // A killed independent verifier keeps its old unverified/unsigned semantics.
+  const deadVerifier = { ...liveVerifier, state: 'killed' }
+  const orphanBoard = { phase: 'active', members: [coordinator, deadVerifier, separateWorker],
+    posts: [goal, brief('verifier'), report('verifier')] }
+  const orphanHistory = pure.indexHistory(orphanBoard)
+  assert.deepEqual({ ...pure.nextRoundAction(orphanBoard, [separateWorker], orphanHistory) },
+    { key: 'unverified', value: 'tester' })
+  const orphanItems = pure.handoffItems(orphanBoard, orphanHistory)
+  assert.deepEqual(Array.from(orphanItems, item => item.member.name), ['tester'])
+  assert.deepEqual(Array.from(orphanItems[0].unsignedReports), [3])
+})
+
 test('fullscreen geometry keeps labels inside the canvas at the actual staffing limit', () => {
   for (const workers of [1, 2, 4, 8, 16, 32]) {
     const board = boardFixture()
