@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { openBoard, plan } from '../src/board.js'
 import { LIMITS, looksLikeQuestion, normalizeConfig, resolveAutoAssignment } from '../src/config.js'
 
 const worker = (name = 'alice', extra = {}) => ({ name, brief: `Task for ${name}`, provider: 'test', model: 'base', ...extra })
@@ -318,3 +319,52 @@ test('role default routes are rejected when blocked and the error names the fiel
       { provider: 'test', model: 'base' })
   }
 })
+
+// 1.0.3（评审 P2-9a）：resolveAutoAssignment() 映射规则 worker 时必须保留 role。
+// 丢掉它会让 runtime 的 auditor 判定（`assignment.workers.some(w => w.role === 'auditor')`）
+// 恒为 false：auditorRoute 不被预检，规则里的 auditor 候选到协调者手里也退回普通 worker。
+test('rule candidates keep role: auditor survives resolveAutoAssignment and is planned as an auditor', () => {
+  const config = normalizeConfig({
+    auditorRoute: { provider: 'test', model: 'fast' },
+    rules: [{
+      id: 'release', name: '发布', keywords: ['发布'],
+      workers: [
+        { name: 'audit-a', role: 'auditor', brief: '审计发布结果', provider: 'test', model: 'fast' },
+        { name: 'impl-a', brief: '实现发布改动' },
+      ],
+    }],
+  })
+  const assignment = resolveAutoAssignment(config, '准备发布')
+  assert.equal(assignment.mode, 'auto')
+  assert.deepEqual(assignment.workers.map(worker => worker.name), ['audit-a', 'impl-a'])
+  assert.equal(assignment.workers[0].role, 'auditor', '规则 auditor 的 role 必须随候选名单带出')
+  assert.equal('role' in assignment.workers[1], false, '未配置 role 的候选不伪造 role 字段')
+  assert.equal(assignment.workers[0].brief, '审计发布结果')
+  assert.deepEqual(assignment.workers[0].route, { provider: 'test', model: 'fast' })
+  assert.equal(assignment.workers[0].displayName, undefined)
+
+  // 候选原样交给 plan()：auditor 不配 verifier，也不被降级为普通 worker。
+  const root = { id: 'root-r', model: { current: () => ({ provider: 'test', model: 'base' }) } }
+  const delta = plan(openBoard(root, '发布'), { workers: assignment.workers }, undefined, 'inherited',
+    { auditorRoute: config.auditorRoute })
+  const auditor = delta.add.find(member => member.name === 'audit-a')
+  const implWorker = delta.add.find(member => member.name === 'impl-a')
+  assert.equal(auditor.role, 'auditor')
+  assert.equal(auditor.reviewer, 'coordinator', 'auditor 不需要 verifier 签收')
+  assert.deepEqual(auditor.route, { provider: 'test', model: 'fast' })
+  assert.equal(implWorker.role, 'worker')
+  assert.equal(implWorker.reviewer, 'verifier')
+  // 规则映射但未声明 role 的旧配置保持候选形状不变（无 role 键）。
+  const legacy = resolveAutoAssignment({ rules: [rule('legacy')] }, 'API')
+  assert.equal(legacy.mode, 'auto')
+  assert.equal('role' in legacy.workers[0], false)
+  // 自定义角色标签（如 frontend / debugger）是配置里的 UI 分类，不是 board 成员角色：
+  // 沿用既有行为不透传，否则协调者把候选交给 plan() 会被 "worker role must be worker or auditor" 拒绝。
+  const labelled = resolveAutoAssignment({ rules: [rule('label', { workers: [worker('fe', { role: 'frontend' })] })] }, 'API')
+  assert.equal(labelled.mode, 'auto')
+  assert.equal('role' in labelled.workers[0], false)
+  // 显式的 board 角色 worker 原样保留。
+  const explicitWorker = resolveAutoAssignment({ rules: [rule('w', { workers: [worker('w1', { role: 'worker' })] })] }, 'API')
+  assert.equal(explicitWorker.workers[0].role, 'worker')
+})
+
