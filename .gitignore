@@ -5,3 +5,9 @@ node_modules/
 
 # 本地打包产物（DSH profile 的 file: 依赖指向这里）
 dist/
+
+# 本地外部评审参考资料（不随插件提交或发布）
+docs/google/
+
+# 本地隔离工作树与子代理工具状态
+.agents/
