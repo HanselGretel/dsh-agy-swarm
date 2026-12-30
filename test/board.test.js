@@ -360,6 +360,52 @@ test('auto-assigned verifiers carry a readable display name and keep it through 
     assert.doesNotThrow(() => plan(j.board, { workers: [{ name: 'free', brief: 'Free', owns: ['docs/'] }] }))
   })
 
+  // 1.0.3：ownsPath 按 POSIX 语义折叠 `..`、重复 `//` 与中间 `/./`。否则两个 worker 会
+  // 声明同一文件却不撞车（`a/b/../c` 与 `a/c`），并行施工后合并期才发现冲突。
+  test('ownsPath 折叠 ..、重复 // 与中间 /./，越界钳制在根且不误判前缀', () => {
+    const j = journal()
+    j.append(plan(j.board, { workers: [
+      { name: 'left', brief: 'Left side', owns: ['a/c', 'a/b', 'a/d', 'src'] },
+      { name: 'right', brief: 'Right side', owns: ['docs/x.js'] },
+    ] }))
+    // `a/b/../c` 折叠成 `a/c`，与 left 已声明的路径冲突
+    assert.throws(() => plan(j.board, { workers: [{ name: 'dots', brief: 'Dots', owns: ['a/b/../c'] }] }),
+      /@dots claims a\/c, which @left already owns/)
+    // 重复斜杠折叠
+    assert.throws(() => plan(j.board, { workers: [{ name: 'slashes', brief: 'Slashes', owns: ['a///c'] }] }),
+      /@slashes claims a\/c, which @left already owns/)
+    // 中间 /./ 折叠
+    assert.throws(() => plan(j.board, { workers: [{ name: 'dotslash', brief: 'Dot slash', owns: ['a/./d'] }] }),
+      /@dotslash claims a\/d, which @left already owns/)
+    // 目录前缀匹配语义保留：src/./x/../y 折叠成 src/y，落在已声明的 src 下
+    assert.throws(() => plan(j.board, { workers: [{ name: 'under', brief: 'Under src', owns: ['src/./x/../y'] }] }),
+      /@under claims src\/y, which @left already owns/)
+    // 折叠后的路径不构成前缀关系：a/b/../c → a/c 不是 a/b 的子路径，a/c2 也不是 a/c 的子路径
+    assert.doesNotThrow(() => plan(j.board, { workers: [{ name: 'prefix-ok', brief: 'Not a prefix', owns: ['a/c2'] }] }))
+    assert.doesNotThrow(() => plan(j.board, { workers: [{ name: 'sibling', brief: 'Sibling', owns: ['a/b/../z.js'] }] }))
+    // 越界钳制在根：a/../../docs/x.js 折叠成 docs/x.js，与 right 冲突，不会逃出根后漏检
+    assert.throws(() => plan(j.board, { workers: [{ name: 'escape', brief: 'Escape', owns: ['a/../../docs/x.js'] }] }),
+      /@escape claims docs\/x\.js, which @right already owns/)
+    // 越界路径归一后与原路径同一（.. 不断弹出，根以下钳制）
+    assert.throws(() => plan(j.board, { workers: [{ name: 'ups', brief: 'Up', owns: ['../docs/x.js'] }] }),
+      /@ups claims docs\/x\.js, which @right already owns/)
+    // 反斜杠写法同样折叠并保持既有大小写/尾斜杠约定
+    assert.throws(() => plan(j.board, { workers: [{ name: 'win', brief: 'Win', owns: ['a\\b\\..\\c\\'] }] }),
+      /@win claims a\/c, which @left already owns/)
+
+    // `.` / `..` 代表整棵仓库根：与任何其他声明都冲突（双向）
+    const rooted = journal()
+    rooted.append(plan(rooted.board, { workers: [{ name: 'whole', brief: 'Whole', owns: ['.'] }] }))
+    assert.throws(() => plan(rooted.board, { workers: [{ name: 'nested', brief: 'Nested', owns: ['src/x.js'] }] }),
+      /@nested claims src\/x\.js, which @whole already owns/)
+    const nestedFirst = journal()
+    nestedFirst.append(plan(nestedFirst.board, { workers: [{ name: 'nested', brief: 'Nested', owns: ['src/x.js'] }] }))
+    for (const rootish of ['.', './', '..', 'a/../..', '/']) {
+      assert.throws(() => plan(nestedFirst.board, { workers: [{ name: 'whole', brief: 'Whole', owns: [rootish] }] }),
+        /@whole claims \., which @nested already owns/, `${rootish} collapses to the repository root`)
+    }
+  })
+
   // 0.9.11：验收项必须可执行。自由文本 brief 没法被「直接跑」，验收者只能自由发挥，
   // 于是去复算哈希、重跑全套；结构化 command → expect 才能把验收变成比对。
   test('结构化验收项会进入验收简报，供验收者直接执行', () => {

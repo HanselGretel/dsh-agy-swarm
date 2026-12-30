@@ -229,6 +229,12 @@ export function resolveAutoAssignment(input, objective) {
   const workers = rules.flatMap(rule => rule.workers.map(worker => ({
     name: worker.name,
     brief: worker.brief,
+    // role 必须随候选名单带出——但 config 里的 role 同时也被用作自定义角色标签
+    // （如 frontend / debugger），并非 plan() 认可的成员角色。只透传 board 真正接受的
+    // `worker` / `auditor`：auditor 是关键（runtime 靠它判断是否预检 auditorRoute，
+    // plan() 靠它不配 verifier），其它标签若原样传进 plan() 会报
+    // "worker role must be worker or auditor"，所以沿用既有行为不透传。
+    ...(worker.role === 'worker' || worker.role === 'auditor' ? { role: worker.role } : {}),
     // 显示名只是 UI 标签，但必须随规则候选名单一起带进提案，否则规则候选成员
     // 永远只剩 @别名（0.7.0 的 displayName 只覆盖了显式 swarm_assign，这里补上）。
     ...(worker.displayName && { displayName: worker.displayName }),

@@ -209,11 +209,26 @@ export function byName(board, name) {
   return found
 }
 
-/** Normalize one ownership spec so `src/x`, `./src/x` and `src\x` compare equal. */
-const ownsPath = value => String(value).trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '').toLowerCase()
+/**
+ * Normalize one ownership spec with POSIX path semantics so `src/x`, `./src/x`,
+ * `src\x`, `src//x`, `src/./x` and `src/a/../x` compare equal.
+ *
+ * `..` is clamped at the repository root: a claim can never escape above it, and
+ * a path that collapses to the root itself (`.`, `./`, `..`, `/`) is returned as
+ * `.` and covers every other path in `ownsCollide`.
+ */
+const ownsPath = value => {
+  const segments = []
+  for (const part of String(value).trim().replace(/\\/g, '/').split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') { segments.pop(); continue }
+    segments.push(part)
+  }
+  return segments.length ? segments.join('/').toLowerCase() : '.'
+}
 
-/** Two ownership specs collide when either path is a prefix of the other (`src` covers `src/x`). */
-const ownsCollide = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
+/** Two ownership specs collide when either path is a prefix of the other (`src` covers `src/x`); `.` covers all. */
+const ownsCollide = (a, b) => a === '.' || b === '.' || a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
 
 /** Reject overlapping file ownership so parallel workers never edit the same file. */
 function assertOwnershipFree(board, batch) {
@@ -479,16 +494,28 @@ export function retire(board, m, options = {}) {
     const reviewer = 'verifier-' + index
     fact.nextReviewer = reviewer
     fact.workers = workers.map(worker => worker.id)
-       const brief = 'Take over independent verification for ' + workers.map(w => '@' + w.name).join(', ') + '.'
-       // 替补验收者沿用原验收者的显示名，避免退员后同一批人在 UI 上突然只剩 @别名。
-       // routeOrigin 必须一起继承：只抄 route 会让「显式选择」在替补节点上退化成来源未知，
-       // 而来源未知时按 fail-closed 推断只在「路由 ≠ 协调者模型」时成立；一旦被撤销的显式路由
-       // 恰好等于协调者模型，就会误判成继承并被放行。
-       delta.add = [member(reviewer, 'verifier', brief, {
-         ...(m.displayName && { displayName: m.displayName }),
-         ...(m.route ? { route: m.route } : {}),
-         ...(m.routeOrigin && { routeOrigin: m.routeOrigin }),
-       })]
+    // 替补验收员接手的是原验收员名下同一批 worker 的验收标准。原 plan() 已经把声明过的
+    // acceptance 命令与 verification/residualRisk 约束写进验收简报；退员重派时若只剩一句
+    // 「接管」，替补就会拿着空标准签收。这里把接手 worker 当前的 acceptance 与约束原样补回
+    // 到替补简报（连同 brief 帖子与成员字段），没有声明验收项时保持原文不变。
+    const checks = workers.flatMap(w => acceptanceLines(w.name, w.acceptance))
+    const acceptanceText = checks.length
+      ? ' The previous verifier retired; the acceptance criteria stay the same. Verify against the declared checks,'
+        + ' not by redoing the work. Record what you actually verified in the verification array (claim, method,'
+        + ' observed, outcome); a pass needs at least one confirmed entry and names the residual risk you did not cover.'
+        + ' Run exactly these declared acceptance commands and compare their actual output: ' + checks.join('; ')
+        + '. If one cannot run, say why instead of inventing a substitute check.'
+      : ''
+    const brief = 'Take over independent verification for ' + workers.map(w => '@' + w.name).join(', ') + '.' + acceptanceText
+    // 替补验收者沿用原验收者的显示名，避免退员后同一批人在 UI 上突然只剩 @别名。
+    // routeOrigin 必须一起继承：只抄 route 会让「显式选择」在替补节点上退化成来源未知，
+    // 而来源未知时按 fail-closed 推断只在「路由 ≠ 协调者模型」时成立；一旦被撤销的显式路由
+    // 恰好等于协调者模型，就会误判成继承并被放行。
+    delta.add = [member(reviewer, 'verifier', brief, {
+      ...(m.displayName && { displayName: m.displayName }),
+      ...(m.route ? { route: m.route } : {}),
+      ...(m.routeOrigin && { routeOrigin: m.routeOrigin }),
+    })]
     delta.posts.push({ ...note(LEAD, [reviewer], 'brief', brief),
       fact: { type: 'brief', memberId: delta.add[0].id, brief } })
     for (const w of workers) {
