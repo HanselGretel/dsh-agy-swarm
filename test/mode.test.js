@@ -171,12 +171,16 @@ test('a failed automatic start is logged instead of breaking the turn', async t 
     taskTypes: [], workers: [{ name: 'api-worker', brief: 'Fix API', provider: 'test', model: 'fast' }] }] })
   f.append(f.root.session, 'subagent/model-selection-policy', {
     allowedModels: [{ provider: 'test', model: 'base' }, { provider: 'test', model: 'fast' }] })
+  f.ctx.llm.resolveCallConfig = async route => {
+    if (route.model === 'fast') throw new Error('No live adapter accepts test/fast')
+    return route
+  }
   f.enable(true)
   await f.auto.maybeStart(f.root, userMessage('Fix API'))
   assert.equal(f.board(), null, 'the rejected route leaves no open board')
   assert.equal(f.inbox.length, 0)
   assert.equal(f.warnings.length, 1)
-  assert.match(f.warnings[0], /agy-swarm auto start: .*absent from the selected provider/)
+  assert.match(f.warnings[0], /agy-swarm auto start: .*No live adapter accepts test\/fast/)
 })
 
 test('short confirmations and questions open a round when no board is live (0.9.73)', async t => {

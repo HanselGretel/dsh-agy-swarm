@@ -83,23 +83,10 @@ test('a committed user message only reaches the automatic start when the Session
   assert.equal(f.inbox.length, 0, 'a failed automatic start never sends guidance')
 })
 
-test('only a turn the user cancelled is recorded as one', async t => {
-  const f = harness(t)
-  await apply(f.ctx, {})
-  const runtime = f.ctx.__agySwarmRuntime
-  const end = (session, reason) => f.emit(session, { type: 'turn/end', data: { turn: 1, reason } })
+const flush = async () => { for (let tick = 0; tick < 3; tick++) await new Promise(resolve => setImmediate(resolve)) }
 
-  end(f.child.session, { kind: 'aborted', reason: { kind: 'user' } })
-  assert.equal(runtime.cancelledByUser(f.root, f.child.id), true, 'a stopped member Session is recorded')
-
-  end(f.root.session, { kind: 'aborted', reason: { kind: 'parent' } })
-  end(f.root.session, { kind: 'error', error: { code: 'TIMEOUT' } })
-  end(f.root.session, { kind: 'completed' })
-  assert.equal(runtime.cancelledByUser(f.root, 'someone-else'), false,
-    'a parent cancel, an error or a normal end is not a user cancel')
-})
-
-test('the Session turn/end alone already parks a user-stopped member as such', async t => {
+/** The plugin wired to a host-shaped harness with one active board and a started worker. */
+async function activeBoard(t) {
   const f = harness(t)
   await apply(f.ctx, {})
   const runtime = f.ctx.__agySwarmRuntime
@@ -115,72 +102,165 @@ test('the Session turn/end alone already parks a user-stopped member as such', a
     plan(runtime.board(f.root), { workers: [{ name: 'left', brief: 'Read left.md' }] }))
   const left = byName(runtime.board(f.root), 'left')
   const childSession = { id: left.id, header: { id: left.id, origin: 'subagent', parentSession: 'root' } }
-  const child = { id: left.id, session: childSession }
-  f.ctx.agents.get = id => id === 'root' ? f.root : id === left.id ? child : undefined
+  const child = { id: left.id, session: childSession, status: 'idle' }
+  const get = f.ctx.agents.get
+  f.ctx.agents.get = id => id === 'root' ? f.root : id === left.id ? child : get(id)
+  const turnEnd = (session, reason, time) => f.emit(session, { type: 'turn/end', time, data: { turn: 1, reason } })
+  const settle = info => { for (const listener of f.listeners['subagent/end'] ?? []) listener(info) }
+  return { ...f, runtime, boardId, left, child, childSession, turnEnd, settle }
+}
 
-  // The Host commits turn/end before the run settles: this is the event that has to name it.
-  f.emit(childSession, { type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } } })
-  for (let tick = 0; tick < 3; tick++) await new Promise(resolve => setImmediate(resolve))
+test('only a turn the user cancelled is recorded as one', async t => {
+  const f = await activeBoard(t)
+  const { runtime, root, left, childSession } = f
 
-  const parked = runtime.board(f.root).members.find(member => member.id === left.id)
-  assert.equal(parked.state, 'paused',
-    'the generic turn/end branch must still run: an early return would leave the member running')
-  assert.equal(parked.fault, 'user-cancelled',
-    'the first pause has to carry the user reason, because pause() never overwrites one')
+  f.turnEnd(childSession, { kind: 'aborted', reason: { kind: 'user' } })
+  assert.equal(runtime.cancelledByUser(root, left.id), true, 'a stopped member Session on the active board is recorded')
+
+  f.turnEnd(childSession, { kind: 'aborted', reason: { kind: 'parent' } })
+  f.turnEnd(root.session, { kind: 'error', error: { code: 'TIMEOUT' } })
+  f.turnEnd(root.session, { kind: 'completed' })
+  await flush()
+  assert.equal(runtime.userCancels.has(left.id), true, 'only the user-cancel stamp remains')
+  assert.equal(runtime.userCancels.has(root.session.header.id), false,
+    'a parent cancel, an error or a normal end is not a user cancel')
+  assert.equal(runtime.cancelledByUser(root, 'someone-else'), false)
+})
+
+test('a user cancel on the active coordinator Session is recorded too', async t => {
+  const f = await activeBoard(t)
+  f.turnEnd(f.root.session, { kind: 'aborted', reason: { kind: 'user' } })
+  assert.equal(f.runtime.userCancels.has(f.root.session.header.id), true, 'the coordinator Session owns a stamp')
+  assert.equal(f.runtime.cancelledByUser(f.root, f.left.id), true, 'the root stamp covers every member of the round')
+})
+
+test('a user-stopped member is parked by the settlement, not by the early turn/end', async t => {
+  const f = await activeBoard(t)
+  // The Host commits turn/end before the run settles: it records the user's intent, but a
+  // child's aborted turn is settled by subagent/end so retries and user stops share one path.
+  f.turnEnd(f.childSession, { kind: 'aborted', reason: { kind: 'user' } })
+  await flush()
+  assert.equal(byName(f.runtime.board(f.root), 'left').state, 'waiting',
+    'turn/end alone must not park a child before its settlement')
+  assert.equal(f.runtime.cancelledByUser(f.root, f.left.id), true, 'the user cancel is remembered for the settlement')
+
+  // Then the Host reports how the run itself ended (a bare aborted, as DSH does).
+  f.settle({ parentSessionId: 'root', id: f.left.id, runId: 'run-1', stopReason: 'aborted' })
+  await flush()
+  const parked = byName(f.runtime.board(f.root), 'left')
+  assert.equal(parked.state, 'paused')
+  assert.equal(parked.fault, 'user-cancelled')
+  assert.equal(f.runtime.board(f.root).posts.some(post => post.kind === 'post' && post.to?.includes('left')), false,
+    'no wake-up post is addressed to a member the user stopped')
+})
+
+test('a Host-interrupted child is not pre-parked by turn/end and retries through subagent/end', async t => {
+  const f = await activeBoard(t)
+  f.turnEnd(f.childSession, { kind: 'aborted', reason: { kind: 'parent' } })
+  await flush()
+  let board = f.runtime.board(f.root)
+  assert.equal(byName(board, 'left').state, 'waiting', 'turn/end must not pre-park the child')
+  assert.equal(board.posts.some(post => post.kind === 'notice' && /paused:/.test(post.text)), false,
+    'no premature paused announcement')
+
+  f.settle({ parentSessionId: 'root', id: f.left.id, runId: 'run-1', stopReason: 'aborted' })
+  await flush()
+  board = f.runtime.board(f.root)
+  const member = board.members.find(item => item.id === f.left.id)
+  assert.equal(member.state, 'waiting', 'one Host interruption is retried, not parked')
+  assert.equal(member.fault, '')
+  const notices = board.posts.filter(post => post.kind === 'notice' && post.text.includes('interrupted by the Host'))
+  assert.equal(notices.length, 1, 'the retry is announced exactly once')
+  assert.equal(notices[0].from, 'system')
+  const wake = board.posts.filter(post => post.kind === 'post' && post.to?.includes('left'))
+  assert.equal(wake.length, 1, 'exactly one retry post re-arms the member')
+  assert.equal(wake[0].from, 'system', 'the retry post is not forged as a user post')
+})
+
+test('a Host-interrupted child retries until the budget is spent, then parks (turn/end cannot reset it)', async t => {
+  const f = await activeBoard(t)
+  for (let attempt = 1; attempt <= 11; attempt++) {
+    f.turnEnd(f.childSession, { kind: 'aborted', reason: { kind: 'parent' } })
+    f.settle({ parentSessionId: 'root', id: f.left.id, runId: 'run-' + attempt, stopReason: 'aborted' })
+    await flush()
+    const current = f.runtime.board(f.root).members.find(item => item.id === f.left.id)
+    if (attempt <= 10) {
+      assert.equal(current.state, 'waiting', `attempt ${attempt} is retried`)
+      assert.equal(current.fault, '')
+    } else {
+      assert.equal(current.state, 'paused', 'the eleventh interruption exhausts the budget')
+      assert.equal(current.fault, 'host-cancelled ×11')
+    }
+  }
+  assert.equal(f.runtime.board(f.root).posts.some(post => post.kind === 'notice' && /paused: aborted/.test(post.text)),
+    false, 'no premature aborted pause was announced')
 })
 
 test('a recorded user cancel only relabels an aborted turn, never a real failure', async t => {
-  const f = harness(t)
-  await apply(f.ctx, {})
-  const runtime = f.ctx.__agySwarmRuntime
-  let seq = 1000
-  runtime.appendRecord = (session, type, data) => {
-    f.states.set('agySwarm', projection.apply(f.states.get('agySwarm'),
-      { seq: seq++, type, ignorable: true, data: structuredClone(data) }))
-  }
-  runtime.start(f.root, 'Verify the parser', [])
-  const boardId = runtime.board(f.root).id
-  await runtime.publish(f.root, boardId,
-    plan(runtime.board(f.root), { workers: [{ name: 'left', brief: 'Read left.md' }] }))
-  const left = byName(runtime.board(f.root), 'left')
-  const childSession = { id: left.id, header: { id: left.id, origin: 'subagent', parentSession: 'root' } }
-  f.ctx.agents.get = id => id === 'root' ? f.root : id === left.id ? { id: left.id, session: childSession } : undefined
-
+  const f = await activeBoard(t)
   // The user stopped something within the window, but THIS turn ended with a provider error.
-  runtime.noteUserCancel(left.id)
-  f.emit(childSession, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'RATE_LIMIT', message: '429' } } } })
-  for (let tick = 0; tick < 3; tick++) await new Promise(resolve => setImmediate(resolve))
-
-  const parked = runtime.board(f.root).members.find(member => member.id === left.id)
+  f.runtime.noteUserCancel(f.left.id)
+  f.turnEnd(f.childSession, { kind: 'error', error: { code: 'RATE_LIMIT', message: '429' } })
+  await flush()
+  const parked = byName(f.runtime.board(f.root), 'left')
   assert.equal(parked.state, 'paused')
   assert.equal(parked.fault, 'RATE_LIMIT 429', 'an unrelated failure must keep its own reason')
 })
 
-test('a turn that ended before the user cancelled is not relabelled', async t => {
-  const f = harness(t)
-  await apply(f.ctx, {})
-  const runtime = f.ctx.__agySwarmRuntime
-  let seq = 1000
-  runtime.appendRecord = (session, type, data) => {
-    f.states.set('agySwarm', projection.apply(f.states.get('agySwarm'),
-      { seq: seq++, type, ignorable: true, data: structuredClone(data) }))
-  }
-  runtime.start(f.root, 'Verify the parser', [])
-  const boardId = runtime.board(f.root).id
-  await runtime.publish(f.root, boardId,
-    plan(runtime.board(f.root), { workers: [{ name: 'left', brief: 'Read left.md' }] }))
-  const left = byName(runtime.board(f.root), 'left')
-  const childSession = { id: left.id, header: { id: left.id, origin: 'subagent', parentSession: 'root' } }
-  f.ctx.agents.get = id => id === 'root' ? f.root : id === left.id ? { id: left.id, session: childSession } : undefined
-
-  // The turn/end event itself is stamped five seconds BEFORE the cancellation: the event time is
-  // what the lower bound compares (processing order alone would have counted it).
+test('a settlement before the recorded cancellation is retried, not relabelled as a user stop', async t => {
+  const f = await activeBoard(t)
   const at = Date.now()
-  runtime.noteUserCancel(left.id, at)
-  f.emit(childSession, { type: 'turn/end', time: at - 5000, data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'parent' } } } })
-  for (let tick = 0; tick < 3; tick++) await new Promise(resolve => setImmediate(resolve))
+  // The turn/end carries its own event time. A settlement edge that precedes that stamp must
+  // not be relabelled as a deliberate user stop (the lower bound is the event time).
+  f.turnEnd(f.childSession, { kind: 'aborted', reason: { kind: 'user' } }, at + 5000)
+  f.settle({ parentSessionId: 'root', id: f.left.id, runId: 'run-1', stopReason: 'aborted' })
+  await flush()
+  const left = byName(f.runtime.board(f.root), 'left')
+  assert.equal(left.state, 'waiting', 'an edge older than the cancellation is a Host interruption, not a user stop')
+  assert.equal(left.fault, '')
+})
 
-  const parked = runtime.board(f.root).members.find(member => member.id === left.id)
-  assert.equal(parked.state, 'paused')
-  assert.equal(parked.fault, 'aborted', 'an edge older than the cancellation keeps its own reason')
+test('user cancels outside the active board are not remembered', async t => {
+  const f = await activeBoard(t)
+  const strangerSession = { id: 'stranger', header: { id: 'stranger', origin: 'subagent', parentSession: 'root' } }
+  const stranger = { id: 'stranger', session: strangerSession, status: 'idle' }
+  const get = f.ctx.agents.get
+  f.ctx.agents.get = id => id === 'stranger' ? stranger : get(id)
+  for (let turn = 0; turn < 3; turn++) {
+    f.turnEnd(strangerSession, { kind: 'aborted', reason: { kind: 'user' } })
+  }
+  assert.equal(f.runtime.userCancels.size, 0, 'a session that is not a member of the active board leaves no record')
+
+  f.runtime.close(f.root, f.runtime.board(f.root), { phase: 'stopped', posts: [] })
+  f.turnEnd(f.childSession, { kind: 'aborted', reason: { kind: 'user' } })
+  assert.equal(f.runtime.userCancels.size, 0, 'a finished round does not accumulate cancels either')
+})
+
+test('user-cancel stamps are dropped when a member detaches, the round closes or the runtime disposes', async t => {
+  const f = await activeBoard(t)
+  const cancel = session => f.turnEnd(session, { kind: 'aborted', reason: { kind: 'user' } })
+
+  cancel(f.childSession)
+  assert.equal(f.runtime.userCancels.has(f.left.id), true)
+  for (const listener of f.listeners['agent/disposed'] ?? []) listener({ agent: f.child })
+  assert.equal(f.runtime.userCancels.size, 0, 'a disposed member session leaves nothing behind')
+
+  cancel(f.childSession)
+  assert.equal(f.runtime.userCancels.has(f.left.id), true)
+  f.runtime.close(f.root, f.runtime.board(f.root), { phase: 'stopped', posts: [] })
+  assert.equal(f.runtime.userCancels.size, 0, 'closing the round clears every stamp of that round')
+
+  // A fresh round and a runtime dispose: nothing survives the plugin unload.
+  f.runtime.start(f.root, 'Second round', [])
+  const board = f.runtime.board(f.root)
+  await f.runtime.publish(f.root, board.id, plan(board, { workers: [{ name: 'again', brief: 'Read again.md' }] }))
+  const again = byName(f.runtime.board(f.root), 'again')
+  const againSession = { id: again.id, header: { id: again.id, origin: 'subagent', parentSession: 'root' } }
+  const againAgent = { id: again.id, session: againSession, status: 'idle' }
+  const get = f.ctx.agents.get
+  f.ctx.agents.get = id => id === again.id ? againAgent : get(id)
+  cancel(againSession)
+  assert.equal(f.runtime.userCancels.size, 1)
+  await f.runtime.dispose()
+  assert.equal(f.runtime.userCancels.size, 0, 'dispose clears the map')
 })

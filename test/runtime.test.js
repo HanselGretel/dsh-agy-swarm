@@ -116,6 +116,12 @@ test('a Host cancellation re-queues the member instead of pausing it', async t =
   assert.equal(byName(f.read(), 'left').state, 'waiting')
   assert.equal(f.read().members.find(member => member.id === left.id).fault, '')
   assert.equal(retryAnnouncements(), 1, 'the first interruption is announced')
+  const retry = f.read().posts.filter(post => post.kind === 'notice' && post.text.includes('retrying up to 10×'))
+  assert.equal(retry.length, 1, 'the retry announcement is posted exactly once')
+  assert.equal(retry[0].from, 'system', 'the retry announcement is a system notice, not a forged user post')
+  const wake = f.read().posts.filter(post => post.kind === 'post' && post.to?.includes('left'))
+  assert.equal(wake.length, 1, 'the member is re-armed by exactly one directed post')
+  assert.equal(wake[0].from, 'system', 'the retry post is a system post, not a forged user message')
   assert.equal(notices().filter(text => text.includes('paused:')).length, 0)
 
   // The rest of the budget stays quiet.
@@ -158,6 +164,7 @@ test('an interrupted member with an empty outbox is actually re-armed', async t 
   f.rt.onEnd({ parentSessionId: f.root.id, id: left.id, runId: 'r1', stopReason: 'aborted' })
   const wake = f.read().posts.filter(post => post.kind === 'post' && post.to?.includes('left'))
   assert.equal(wake.length, 1, 'a wake-up post addresses the interrupted member')
+  assert.equal(wake[0].from, 'system', 'the wake-up post is not forged as a user message')
 
   await f.rt.deliver(f.root, f.read().id)
   assert.ok(f.sent.length > before, 'the cancelled work is actually re-sent, not just marked waiting')
@@ -342,6 +349,19 @@ test('the /swarm tell command shares the member route gate and preserves allowed
       assert.equal(prompts, 1)
     }
   }
+})
+
+test('the /swarm tell command accepts a started auditor', async t => {
+  const f = fixture(t)
+  await f.publish(plan(f.read(), { workers: [{ name: 'audit-1', role: 'auditor', brief: 'Audit the change' }] }))
+  let prompts = 0
+  f.ctx.subagents.prompt = async () => { prompts++; return { messageId: 'm-audit' } }
+  const auditor = byName(f.read(), 'audit-1')
+  assert.equal(auditor.started, true)
+  const result = await command(f.rt, f.getConfig, { agent: f.root,
+    rawInput: 'tell @audit-1 check the seam', signal: new AbortController().signal })
+  assert.equal(result.kind, 'success')
+  assert.equal(prompts, 1, 'the auditor receives the private message')
 })
 
 test('worker capacity rejects the complete assignment before any board write or activation', async t => {
@@ -648,6 +668,22 @@ test('no match and autoAssign=false preserve the original coordinator followup',
   assert.match(disabled.coordinatorInbox[0].content[0].text, /using swarm_assign/)
 })
 
+test('a followup with a configured narratorRoute opens one board after its preflight', async t => {
+  const narratorRoute = { provider: 'test', model: 'fast', reasoningEffort: 'low' }
+  const f = fixture(t, undefined, 60_000, false, { narrator: true, narratorRoute })
+  const result = await f.rt.startConfigured(f.root, 'Nothing matches a rule', [], { rules: [] },
+    new AbortController().signal)
+  assert.equal(result.mode, 'followup')
+  assert.equal(result.board.phase, 'active')
+  assert.equal(result.board.posts.filter(post => post.kind === 'goal').length, 1)
+  const narrator = byName(result.board, 'assistant')
+  assert.equal(narrator.role, 'narrator')
+  assert.deepEqual(narrator.route, narratorRoute)
+  assert.equal(f.coordinatorInbox.length, 1)
+  assert.match(f.coordinatorInbox[0].content[0].text, /^Swarm objective: Nothing matches a rule/)
+  assert.deepEqual(f.resolvedRoutes, [narratorRoute], 'the narrator route was preflighted through the live adapter')
+})
+
 test('a configured reasoningEffort on the current model is validated before opening a board', async t => {
   const f = fixture(t, undefined, 60_000, false)
   const route = { provider: 'test', model: 'base', reasoningEffort: 'definitely-invalid' }
@@ -666,12 +702,19 @@ test('a configured reasoningEffort on the current model is validated before open
   assert.equal(f.starts.length, 0)
 })
 
-test('invalid configured routes and cancellation leave no active board behind', async t => {
+test('adapter-rejected configured routes and cancellation leave no active board behind', async t => {
   const f = fixture(t, undefined, 60_000, false)
+  const attempted = []
+  f.ctx.llm.resolveCallConfig = async route => {
+    attempted.push(structuredClone(route))
+    if (route.model === 'missing') throw new Error('No live adapter accepts test/missing')
+    return route
+  }
   const config = { rules: [{ id: 'bad', name: 'Bad', keywords: ['api'], workers: [
     { name: 'api-worker', brief: 'Fix API', provider: 'test', model: 'missing' },
   ] }] }
-  await assert.rejects(f.rt.startConfigured(f.root, 'Fix API', [], config), /absent from the selected provider/)
+  await assert.rejects(f.rt.startConfigured(f.root, 'Fix API', [], config), /No live adapter accepts test\/missing/)
+  assert.deepEqual(attempted, [{ provider: 'test', model: 'missing' }], 'the route reached the live adapter preflight')
   assert.equal(f.read(), null)
   assert.equal(f.coordinatorInbox.length, 0)
   assert.equal(f.starts.length, 0)
@@ -755,11 +798,15 @@ test('a rejected automatic start leaves the previous visible board untouched', a
   const f = fixture(t)
   f.rt.close(f.root, f.read(), { phase: 'stopped', posts: [note('user', [], 'finish', 'previous round finished')] })
   const before = f.read()
+  f.ctx.llm.resolveCallConfig = async route => {
+    if (route.model === 'missing') throw new Error('No live adapter accepts test/missing')
+    return route
+  }
   await assert.rejects(f.rt.startConfigured(f.root, 'Fix API', [], {
     rules: [{ id: 'capacity', name: 'Capacity', keywords: ['api'], workers: [
       { name: 'left', brief: 'Read left.md', provider: 'test', model: 'missing' },
     ] }],
-  }), /absent from the selected provider/)
+  }), /No live adapter accepts test\/missing/)
   assert.equal(f.read().id, before.id, '上一轮仍然可见')
   assert.equal(f.read().posts.length, before.posts.length)
   assert.equal(f.read().phase, 'stopped')
@@ -783,7 +830,7 @@ test('cancellation and disposal during preflight make no board writes', async t 
       workers: two.workers.map(worker => ({ ...worker, provider: 'test', model: 'fast' })) }] }
     const f = fixture(t, undefined, 60_000, false, config)
     const gate = Promise.withResolvers(), entered = Promise.withResolvers()
-    f.ctx.llm.listModels = async () => { entered.resolve(); await gate.promise; return [{ id: 'fast' }] }
+    f.ctx.llm.resolveCallConfig = async route => { entered.resolve(); await gate.promise; return route }
     let enabled = true
     const auto = new SwarmAutoStart({ rt: f.rt, config: f.getConfig, mode: { enabled: () => enabled } })
     const observed = auto.maybeStart(f.root, { source: { kind: 'user' }, content: [{ type: 'text', text: 'fix api' }] })
@@ -791,7 +838,7 @@ test('cancellation and disposal during preflight make no board writes', async t 
     await entered.promise
     if (action === 'disable') { enabled = false; auto.cancel(f.root); enabled = true }
     if (action === 'dispose') await f.rt.dispose()
-    // Cancellation releases first-step tools even if the Host's catalog read has not returned.
+    // Cancellation releases first-step tools even if the live adapter preflight has not returned.
     await assert.rejects(toolWait, { name: 'AbortError' })
     gate.resolve()
     await assert.rejects(toolWait)
@@ -808,7 +855,7 @@ test('a lowered worker limit does not block a proposal because it creates no mem
     workers: two.workers.map(worker => ({ ...worker, provider: 'test', model: 'fast' })) }] }
   const f = fixture(t, undefined, 60_000, false, config)
   const gate = Promise.withResolvers(), entered = Promise.withResolvers()
-  f.ctx.llm.listModels = async () => { entered.resolve(); await gate.promise; return [{ id: 'fast' }] }
+  f.ctx.llm.resolveCallConfig = async route => { entered.resolve(); await gate.promise; return route }
   const auto = new SwarmAutoStart({ rt: f.rt, config: f.getConfig, mode: { enabled: () => true } })
   const observed = auto.maybeStart(f.root, { source: { kind: 'user' }, content: [{ type: 'text', text: 'fix api' }] })
   const toolWait = auto.waitForStart(f.root)
@@ -1351,6 +1398,35 @@ test('retiring a verifier on a blocked route keeps the assignment instead of cop
   assert.deepEqual(replacement.route, { provider: 'test', model: 'fast' })
 })
 
+test('retiring a verifier refuses a replacement whose explicit route the Host no longer authorizes', async t => {
+  const f = fixture(t)
+  await f.publish(plan(f.read(), two))
+  const verifier = byName(f.read(), 'verifier')
+  f.rt.change(f.root, f.read().id, { update: [{ id: verifier.id,
+    route: { provider: 'test', model: 'fast' }, routeOrigin: 'explicit' }] })
+  // The Host allowlist no longer contains the retiring verifier's explicit selection.
+  let allowFast = false
+  f.ctx.get = name => name === 'subagentModelSelection'
+    ? { allowedRoutes: () => allowFast ? [{ provider: 'test', model: 'fast' }] : [{ provider: 'test', model: 'base' }],
+      defaultRoute: () => undefined }
+    : undefined
+  const before = f.read()
+  await assert.rejects(f.rt.remove(f.root, f.read(), 'verifier'),
+    /replacement verifier would inherit model test\/fast, which the current DSH child model selection does not authorize/)
+  assert.equal(byName(f.read(), 'verifier').state, 'waiting', '拒绝时保留原验收员')
+  assert.equal(f.read().members.length, before.members.length, '拒绝时不能写新指派')
+  assert.equal(f.read().posts.length, before.posts.length)
+
+  // Once the Host authorizes the explicit route again, the replacement inherits it normally.
+  allowFast = true
+  await f.rt.remove(f.root, f.read(), 'verifier')
+  assert.equal(byName(f.read(), 'verifier').state, 'killed')
+  const replacement = byName(f.read(), 'verifier-2')
+  assert.equal(replacement.state, 'waiting')
+  assert.deepEqual(replacement.route, { provider: 'test', model: 'fast' })
+  assert.equal(replacement.routeOrigin, 'explicit', '替补继承 explicit 来源')
+})
+
 test('model selection serializes only its member and never overwrites a start edge', async t => {
   const f = fixture(t)
   await f.publish(plan(f.read(), two))
@@ -1492,8 +1568,8 @@ test('an unauthorized child model turns the failed auto start into a visible boa
 
 test('an unrelated auto start failure stays log-only and leaves no board', async t => {
   const f = fixture(t, undefined, 60_000, false)
-  f.rt.noteAutoFailure(f.root, 'Fix the flaky test', new Error('Model is absent from the selected provider’s DSH model catalog.'))
-  assert.equal(f.read(), null, 'catalog and configuration failures keep the previous behaviour')
+  f.rt.noteAutoFailure(f.root, 'Fix the flaky test', new Error('No live adapter accepts test/missing'))
+  assert.equal(f.read(), null, 'adapter and configuration failures keep the previous behaviour')
 })
 
 // 0.9.13：首条消息里简报正文原来出现两次——`Your public brief` 一次，`Shared board` 里的公开
@@ -1799,6 +1875,7 @@ test('重启恢复包含 narrator：挂在 working 的解读助理会被重新�
   assert.equal(byName(f.read(), 'assistant').state, 'waiting', '重启把挂在工作态的 narrator 重新武装')
   const wake = f.read().posts.filter(post => post.kind === 'post' && post.to?.includes('assistant'))
   assert.equal(wake.length, 1, '空收件箱需要一条唤醒帖，否则 deliver 会跳过它')
+  assert.equal(wake[0].from, 'system', 'restart retry is a system post, not a forged user message')
   await f.rt.deliver(f.root, f.read().id)
   assert.ok(f.sent.some(item => item.id === narrator.id && item.text.includes('Resume your existing assignment')))
 })
