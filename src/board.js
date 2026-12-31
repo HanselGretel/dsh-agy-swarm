@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { namePattern, validAlias } from './alias.js'
 import { briefOf, briefVersion, currentPass, currentReport, deliveryFacts, indexHistory, recordedVerdict, reviewOf, revisionPrefix } from './facts.js'
+import { isCliExecutor } from './config.js'
 
 export const EVENT = 'plugin:dsh-agy-swarm/change'
 export const WORKTREE = 'plugin:worktree/created'
@@ -9,7 +10,29 @@ export const KEY = 'agySwarm'
 export const LEAD = 'coordinator'
 export const MONITOR = 'monitor'
 const nameSchema = z.string().regex(namePattern)
-const routeSchema = z.object({ provider: z.string(), model: z.string(), reasoningEffort: z.string().optional() })
+// 路由既可以是旧 DSH 形状 { provider, model, reasoningEffort? }，也可以是 CLI 形状
+// { executor: 'codex' | 'agy' }。旧板没有 executor 字段照常回放；混用字段/未知 executor
+// 在这里同样被拒绝，避免投影把非法路由悄悄当成 DSH。
+const routeSchema = z.object({
+  provider: z.string().optional(),
+  model: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  executor: z.enum(['dsh', 'codex', 'agy']).optional(),
+}).superRefine((route, ctx) => {
+  if (isCliExecutor(route.executor)) {
+    if (route.provider !== undefined || route.model !== undefined || route.reasoningEffort !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'CLI executor routes cannot include provider, model or reasoningEffort.' })
+    }
+    return
+  }
+  if (typeof route.provider !== 'string' || typeof route.model !== 'string') {
+    ctx.addIssue({ code: 'custom', message: 'A DSH route requires provider and model.' })
+  }
+}).transform(route => {
+  if (route.executor !== 'dsh') return route
+  const { executor: _dsh, ...rest } = route
+  return rest
+})
 const checkoutSchema = z.object({ path: z.string(), branch: z.string(), baseCommit: z.string(), repositoryRoot: z.string() })
 const postNo = z.number().int().positive()
 const decision = z.enum(['changes', 'pass'])
@@ -184,6 +207,34 @@ export function openBoard(root, objective) {
 }
 
 /**
+ * Copy a member/default route without dropping its executor dimension.
+ *
+ * Old DSH routes keep their exact shape (no executor key is added; an explicit
+ * executor:'dsh' is treated as DSH and stripped). CLI routes serialize as the
+ * canonical `{ executor }` and reject any mixed DSH fields fail-closed.
+ */
+function copyRoute(route) {
+  if (!route || typeof route !== 'object') return route
+  const executor = route.executor
+  if (executor === undefined || executor === null || executor === '' || executor === 'dsh') {
+    if (executor === undefined) return route
+    const { executor: _dsh, ...rest } = route
+    return rest
+  }
+  if (!isCliExecutor(executor)) {
+    throw new Error(`Invalid route executor "${String(executor)}": expected dsh, codex or agy.`)
+  }
+  const mixed = ['provider', 'model', 'reasoningEffort'].some(key => {
+    const value = route[key]
+    return value !== undefined && value !== null && value !== '' && String(value).trim() !== ''
+  })
+  if (mixed) {
+    throw new Error(`Invalid route: executor "${executor}" cannot be combined with provider, model or reasoningEffort.`)
+  }
+  return { executor }
+}
+
+/**
  * The read-only interpreter member the runtime adds to a round when `narrator` is enabled.
  *
  * Fixed name `assistant` (reserved in alias.js so no worker can take it), no reviewer, no brief
@@ -191,11 +242,14 @@ export function openBoard(root, objective) {
  * that explains the board in plain language; everything else excludes role `narrator`.
  */
 export function narratorMember(route) {
+  if (route && isCliExecutor(route.executor)) {
+    throw new Error('Only worker, verifier and auditor can use a CLI executor; the narrator only supports DSH.')
+  }
   return member('assistant', 'narrator',
     '只读解读助理：读取共享讨论板，把进展、证据与验收结论用平实中文向用户解释。不执行任务、不发帖、不验收。',
     // 配置了 narratorRoute 时，解读助理带着显式路由启动（受宿主允许列表与黑名单约束）。
     // 留空则保持原样：不带 route，沿用既有默认行为。
-    { displayName: '解读助理', ...(route ? { route: { ...route }, routeOrigin: 'explicit' } : {}) })
+    { displayName: '解读助理', ...(route ? { route: copyRoute({ ...route }), routeOrigin: 'explicit' } : {}) })
 }
 
 export function nonblank(value, field) {
@@ -305,7 +359,7 @@ export function plan(board, args, defaultRoute, defaultOrigin = 'inherited', rol
     const verifierRouteExplicit = Boolean(args.verifier_route || configuredVerifierRoute)
     const verifierFields = {
       ...(verifierDisplayName && { displayName: verifierDisplayName }),
-      ...(verifierRouteChosen ? { route: verifierRouteChosen,
+      ...(verifierRouteChosen ? { route: copyRoute(verifierRouteChosen),
         routeOrigin: verifierRouteExplicit ? 'explicit' : defaultOrigin } : {}),
     }
     // 验收的价值在于「独立判断」，不在于「独立重做」。旧文案要求 exercise the stated acceptance
@@ -350,7 +404,7 @@ export function plan(board, args, defaultRoute, defaultOrigin = 'inherited', rol
       // 显示名只是 UI 标签；协议仍用 @name。
       if (spec.displayName) fields.displayName = String(spec.displayName).slice(0, 24)
       if (spec.route || defaultRoute) {
-        fields.route = spec.route ?? defaultRoute
+        fields.route = copyRoute(spec.route ?? defaultRoute)
         fields.routeOrigin = spec.route ? 'explicit' : defaultOrigin
       }
       if (spec.group) {
@@ -385,7 +439,7 @@ export function plan(board, args, defaultRoute, defaultOrigin = 'inherited', rol
     if (spec.displayName) fields.displayName = String(spec.displayName).slice(0, 24)
     const auditorRouteChosen = spec.route || configuredAuditorRoute || defaultRoute
     if (auditorRouteChosen) {
-      fields.route = auditorRouteChosen
+      fields.route = copyRoute(auditorRouteChosen)
       fields.routeOrigin = (spec.route || configuredAuditorRoute) ? 'explicit' : defaultOrigin
     }
     if (spec.group) {
@@ -513,7 +567,7 @@ export function retire(board, m, options = {}) {
     // 恰好等于协调者模型，就会误判成继承并被放行。
     delta.add = [member(reviewer, 'verifier', brief, {
       ...(m.displayName && { displayName: m.displayName }),
-      ...(m.route ? { route: m.route } : {}),
+      ...(m.route ? { route: copyRoute(m.route) } : {}),
       ...(m.routeOrigin && { routeOrigin: m.routeOrigin }),
     })]
     delta.posts.push({ ...note(LEAD, [reviewer], 'brief', brief),
@@ -731,7 +785,8 @@ export function boardText(board, { after = 0, member: filter, limit = 40, latest
   const history = indexHistory(board)
   const roster = board.members.map(m => {
     const verdict = m.report ? recordedVerdict(m, history.forMember(m)) : m.verdict
-    const info = [m.role, m.state, m.route?.model, m.reviewer && 'review @' + m.reviewer, m.briefNo && 'brief #' + m.briefNo,
+    const routeLabel = isCliExecutor(m.route?.executor) ? 'CLI: ' + m.route.executor : m.route?.model
+    const info = [m.role, m.state, routeLabel, m.reviewer && 'review @' + m.reviewer, m.briefNo && 'brief #' + m.briefNo,
       m.group && 'group @' + m.group, m.report && `#${m.report} ${verdict}`, m.fault, m.checkout?.path ?? m.cwd].filter(Boolean)
     return `@${m.name}  ${info.join(' · ')}`
   })
