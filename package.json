@@ -51,7 +51,9 @@
     "TESTING.md",
     "CHANGELOG.md",
     "docs/images",
-    "docs/功能TODO.md"
+    "docs/功能TODO.md",
+    "docs/CLI-MODE-PLAN.zh.md",
+    "docs/CLI-MODE-TEST-PLAN.zh.md"
   ],
   "engines": {
     "node": ">=24.9.0",

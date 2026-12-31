@@ -65,10 +65,11 @@
 
 | 命令 / 检查 | 实际结果 | 范围与说明 |
 | --- | --- | --- |
-| `npm test` | **tests 637 / pass 608 / fail 0 / skipped 29，exit 0** | 全量默认套件；29 skipped 为既有真实 Edge opt-in 门控（未设置 `SWARM_PREVIEW_BROWSER_TEST=1`），不是失败 |
+| `npm test` | **tests 637 / pass 608 / fail 0 / skipped 29，exit 0** | 全量默认套件；29 skipped 为既有真实 Edge opt-in 门控（未设置 `SWARM_PREVIEW_BROWSER_TEST=1`），不是失败；真实 Edge 另由 `release:check` 独立运行 43/43（见下行与 §10 F-06） |
 | `npm run check` | exit 0 | `node --check`、`tools/check-metadata.mjs`、`tools/sync-wire.mjs`、`tools/sync-avatar.mjs` 全部通过 |
 | `node tools/check-metadata.mjs` | exit 0，`Plugin metadata OK` | 元数据 / icon / locale / detail 文档 |
 | `node tools/guard-shortcuts.mjs --base v1.0.3` | exit 0，`GUARD PASS` | 无断言削弱 / skip / 删除测试等捷径 |
+| `npm run release:check`（@verifier-2 #38、@audit-release-110 #40 在 `1bbd0e3` 实跑） | 通过：真实 Edge 43/43 BROWSER PASS；lockfile 1.1.0 PASS；Host rc SKIP | 独立于全量 `npm test` 的真实 Edge 验收；Host rc 通道在无 runtime 时按设计 SKIP，不代表真实宿主机通过（见 §10 F-06 / F-11） |
 | 定向 5 个 CLI 测试文件 | **tests 45 / pass 45 / fail 0 / skipped 0，exit 0** | `node --loader ./tools/test-loader.mjs --test test/cli-config.test.mjs test/cli-ui.test.mjs test/cli-mock.test.mjs test/runtime-cli.test.js test/tools-cli.test.js` |
 | 定向 8 文件（验收者 @verifier-2 #29 在合并线实跑） | **tests 200 / pass 200 / fail 0 / skipped 0** | 上述 CLI 5 文件 + `test/config.test.js` / `test/board.test.js` / `test/client.test.mjs` 回归 |
 | 仓库外只读合并冒烟 `N:\pi-tmp\verifier-2\merge-smoke.mjs`（#29，本轮复核） | **34/34 PASS，smoke_failures=0** | 直接导入合并后真实模块、**不使用 projection shim**：真实 board 全闭环（CLI worker Mock report → DSH verifier review → finish；DSH worker → CLI verifier Mock review → finish）、executor 投影往返保留、UI 形载荷 → `remote.saveConfig` / `normalizeConfig` → `resolveAutoAssignment` → `board.plan`、`options.executors`、`proposalText`、各类拒绝与失败暂停不伪造 |
@@ -506,7 +507,7 @@ E2E 记录：
 
 ### 7.4 残留风险登记（合并前需复核）
 
-每次验收至少在 PR/验收单记录：未验证的 CLI 版本差异、未覆盖的平台、未跑的 E2E、权限映射的待校准项、宿主小版本差异、已知但接受的限制（如无冷恢复、无 isolated）、以及本计划中因环境原因无法执行的用例。v1.1.0 已登记：真实 CLI 全部未验证、`cliPermission` 未实现、`post` 未支持、共享策略模块未抽出、`runtime-cli` projection shim 冗余待清理、真实 Edge 未跑。
+每次验收至少在 PR/验收单记录：未验证的 CLI 版本差异、未覆盖的平台、未跑的 E2E、权限映射的待校准项、宿主小版本差异、已知但接受的限制（如无冷恢复、无 isolated）、以及本计划中因环境原因无法执行的用例。v1.1.0 已登记：真实 CLI 全部未验证、`cliPermission` 未实现、`post` 未支持、共享策略模块未抽出、`runtime-cli` projection shim 冗余待清理；真实 Edge 已由 `release:check` 覆盖 43/43（#38 / #40），真实 DSH 宿主完整页面挂载仍待验证。
 
 ---
 
@@ -523,7 +524,7 @@ E2E 记录：
   node tools/check-metadata.mjs
   node tools/browser-check.mjs        # UI/Remote 改动时；具体开关按 TESTING.md
   ```
-- v1.1.0 的 CLI 自动化全部为**进程内 Mock / fake remote / VM harness**：不启动真实 codex / agy，不联网、不登录；`npm test` 中 29 个 skipped 为真实 Edge opt-in 用例；定向 CLI 命令：`node --loader ./tools/test-loader.mjs --test test/cli-config.test.mjs test/cli-ui.test.mjs test/cli-mock.test.mjs test/runtime-cli.test.js test/tools-cli.test.js`（v1.1.0 实跑 45/45 pass）。
+- v1.1.0 的 CLI 自动化全部为**进程内 Mock / fake remote / VM harness**：不启动真实 codex / agy，不联网、不登录；`npm test` 中 29 个 skipped 为真实 Edge opt-in 用例，`release:check` 已独立运行真实 Edge 43/43（见 §10 F-06）；定向 CLI 命令：`node --loader ./tools/test-loader.mjs --test test/cli-config.test.mjs test/cli-ui.test.mjs test/cli-mock.test.mjs test/runtime-cli.test.js test/tools-cli.test.js`（v1.1.0 实跑 45/45 pass）。
 - CI 默认运行的是 **fake CLI 驱动的单元/契约/集成测试**（不联网、无需登录、无模型费用）；真实浏览器场景沿仓库现有 opt-in 约定。
 - 修改 Remote/wire/typert 时跑同步命令与 contract/client/remote 测试（见 `docs/ARCHITECTURE.zh.md` §9）。
 - 文档-only 改动只需 `npm run check` 与文档检查，不要求新增测试；不要为此修改源码或测试。本轮版本收尾实际还运行了全量 `npm test`、guard 与定向 CLI 测试，结果见 §1.1.1。
@@ -549,7 +550,7 @@ E2E 记录：
 | 项 | 当前状态（2026-12-31，v1.1.0） |
 | --- | --- |
 | CLI 模式实现 | **Mock 垂直切片已实现**（v1.1.0，master `af69b7e`）：配置 / 板 / options、设置页执行方式、`src/cli-mock.js`、runtime / tools Mock 分支；真实 CLI adapter 未实现 |
-| 本计划的自动化用例 | **部分实现并已有结果**：T-CFG（除 T-CFG-13）、T-CLI-RUN（仅 Mock 运行契约，真实 runner 未实现）、T-OUT（report / review 解析与严格校验；`post` 未支持）、T-RT（Mock 分支）、T-UI·OPT（Mock / VM harness，真实 Edge 未跑）、T-REG（全量回归通过）；详见 §1.1.2 与 §10 |
+| 本计划的自动化用例 | **部分实现并已有结果**：T-CFG（除 T-CFG-13）、T-CLI-RUN（仅 Mock 运行契约，真实 runner 未实现）、T-OUT（report / review 解析与严格校验；`post` 未支持）、T-RT（Mock 分支）、T-UI·OPT（Mock / VM harness；真实 Edge 43/43 已由 `release:check` 覆盖，见 §10 F-06）、T-REG（全量回归通过）；详见 §1.1.2 与 §10 |
 | 真实 CLI 安装 | `codex-cli 0.180.0` 在 PATH（仅只读 `--version` / `exec --help`）；`agy` 不在 PATH（本轮未改变） |
 | 登录态 | **未验证**；插件不自动化登录；Mock 不需要登录 |
 | 真实 CLI 调用 / E2E | **未执行 / blocked**（T-E2E-01…12 全部 blocked；真实 adapter 未实现，未做真实 prompt / 输出 / 权限 / 取消） |
@@ -571,10 +572,10 @@ E2E 记录：
 | F-03 | 登录 / 未登录 / 认证失效与权限不足（T-E2E-09、T-E2E-06、T-RT-08） | **blocked / 未覆盖**：Mock 只有模拟失败 | P0 | 真实 adapter；安全的隔离用户配置 / 临时 HOME，严禁改动用户真实认证文件 | 未登录 / 认证失败 / 权限拒绝均明确报错 → 成员 `paused` + notice，不自动登录、不提权、不写报告；不挂死（超时兜底） |
 | F-04 | 权限三档设置与映射（T-CFG-13、T-UI-OPT-04、T-E2E-07） | **未实现**：`cliPermission` 不在 Config / 设置页；无 `read-only` / `workspace-write` / `danger-full-access` 映射 | P0 | index.js Config + 设置页控件 + 危险二次确认 + Codex / agy 参数校准 | 默认 `workspace-write`；三档可保存 / 读回；`read-only` 真机阻止写入；`danger-full-access` 仅显式确认后生效、默认与普通任务不带危险参数；隔离目录验证 |
 | F-05 | 真实超时 / 取消 / 进程树 / Windows wrapper / agy exit0 部分输出（T-CLI-RUN-07/08/09/16/17、T-E2E-08/11） | **未实现 / 未覆盖**：Mock 不启动进程；`.cmd`、UTF-8 分块、孙进程终止均无真实验证 | P0 | 真实 runner（spawn、stdin、cwd、env allowlist、缓冲上限、超时计时器、`taskkill /T /F` / POSIX 进程组）；按安装 help 校准 agy | 超时 / 取消后主进程与孙进程均终止、无孤儿、无迟到写板；`.cmd` / 含空格路径可启动；中文 / emoji / CRLF 正确；agy `exit 0` 但信封不完整 / 非 `SUCCESS` 判失败不写板 |
-| F-06 | 真实 DSH / Edge 设置页挂载与浏览器回归（T-UI-OPT-10、T-REG-05、T-E2E-10） | **未执行**：仅 VM harness + fake remote 单测；29 个 Edge 用例 skipped | P1 | 真实 Edge（`SWARM_PREVIEW_BROWSER_TEST=1` / `tools/browser-check.mjs`）+ 真实 DSH 0.4.x 宿主加载本地插件 | 设置页实际渲染执行方式（普通模型（DSH）/ Codex CLI（Mock）/ agy CLI（Mock））、选择后隐藏 DSH 字段、保存读回 `{executor}`、narrator 无 CLI 选项、中英文案、窄屏无溢出；0.3.x 宿主降级记录（无外部 provider 时不可用 / 原因，DSH 路由照常） |
+| F-06 | 真实 DSH / Edge 设置页挂载与浏览器回归（T-UI-OPT-10、T-REG-05、T-E2E-10） | **部分覆盖**：CLI 设置页仅有 VM harness + fake remote 单测；全量 `npm test` 的 29 个真实 Edge 用例按既有 opt-in 门控 skipped（不是失败），而 `npm run release:check` 已在 `1bbd0e3` 由 @verifier-2 #38 与 @audit-release-110 #40 实跑：真实 Edge 43/43 BROWSER PASS；真实 DSH 0.4.x 宿主加载本地插件的完整页面挂载仍待验证 | P1 | 真实 DSH 0.4.x 宿主加载本地插件（真实 Edge 已由 `release:check` 覆盖） | 设置页实际渲染执行方式（普通模型（DSH）/ Codex CLI（Mock）/ agy CLI（Mock））、选择后隐藏 DSH 字段、保存读回 `{executor}`、narrator 无 CLI 选项、中英文案、窄屏无溢出；0.3.x 宿主降级记录（无外部 provider 时不可用 / 原因，DSH 路由照常） |
 | F-07 | 真实宿主 `apply()` / Config 全量校验 / 外部 provider 契约（T-REG-08、§4.3） | **未实现 / 未验证**：`index.js` 只增 executor 字段；未注册 provider；未在真实宿主 apply | P1 | DSH 0.4.x 宿主源码 / 类型核对；0.3.x 环境；真实 CLI adapter 或 provider | 真实宿主加载不抛错；Config 接受规则 / 角色路由 executor 并拒绝非法值（沿用 normalize）；`options.executors` 按真实可用性返回 `available` / `reason`；0.3.x 缺失扩展点时降级不崩、DSH 路径不变 |
 | F-08 | Mock 结果模式 / 失败注入完整矩阵与补充断言（T-RT-08、T-OUT、T-UI-OPT-02） | **部分覆盖**：7 种模式已在 cli-mock 单测；runtime 覆盖部分失败类型；未覆盖不可用提示、`post`、大输出截断、提示词有界、并发公开帖排队 | P1 | 基于现有 `createCliMock` 与 runtime fixture | `success` / `fail` / `timeout` / `throw` / `invalid-json` / `schema-error` / `empty` × worker / auditor / verifier 均有断言；延迟 / gate 取消覆盖；`WHALE_CLI_MOCK_DELAY_MS` 并发隔离；`options.executors` 不可用原因（未来 real adapter 的 `available:false`）；`proposalText` 标签有仓库内断言；未知模式配置错误提示 |
 | F-09 | 移除或替换 `runtime-cli.test.js` 的 projection shim | **冗余但无害**：合并线 board 已原生支持 executor；该文件仍经 shim | P1 | 确认合并线 `src/board.js` 为唯一基线 | 删除 `cliProjection()` 后 `test/runtime-cli.test.js` 用真实 `src/board.js` projection 全绿；或记录保留理由并锁定 board schema 回归用例 |
 | F-10 | Mock → 真实 CLI 的契约 / 回归切换 | **未开始**：当前只有 `options.cliMock` 接缝，无真实 adapter；`options.executors` 标签与 `proposalText` 含 `(mock)` | P0 | F-01 / F-02 / F-04 / F-05 完成；真实 adapter 实现同一 `invoke(request, signal)` 契约（或等价 provider 接缝） | 真实路径不再输出 `[mock-cli]` / `not_run` 占位；真实 report / review 仍经 `parseCliResult` 严格校验与 `board.report()` / `review()` 门；`npm test` 全量回归（637+）与 DSH 缺省路径不变；UI / Remote 去掉 Mock 标签（或按真实 available 显示）；失败 / 取消 / 重启语义与 Mock 一致或更严格 |
-| F-11 | 发布验证（版本 / 打包 / 安装 / 真机） | **未完成**：仅 `package.json` / `package-lock.json` 升到 1.1.0，未 publish / 未安装；`release:check` 未跑 | P0 | 协调者合并本分支 → 验收者在合并线冒烟 → 发布者决定 push / publish；隔离 profile / 真实 DSH | `npm run release:check`（或维护者指定真机通道）、`npm pack --dry-run --ignore-scripts --json`、隔离 profile 安装 `1.1.0` 后设置页显示 Mock 选项并能跑 Mock 闭环；README / TESTING / CHANGELOG / 两文档一致；真实 E2E 仍 blocked 时发布说明明确 Mock 预览并不得宣称真实 CLI 已上线 |
+| F-11 | 发布验证（版本 / 打包 / 安装 / 真机） | **进行中**：版本 1.1.0 / lockfile 1.1.0 / CHANGELOG 与文档已就绪；`npm run release:check` 已在 `1bbd0e3` 由 @verifier-2 #38 与 @audit-release-110 #40 实跑通过（真实 Edge 43/43 BROWSER PASS、lockfile 1.1.0 PASS、Host rc SKIP）；发布前审计发现两份 CLI 文档未列入 `package.json files[]`、安装包内 README 相对链接悬空，本轮已显式加入并复跑 `npm pack --dry-run --json` 验证；尚未 `npm publish` / 安装到隔离 profile，发布前 / 发布后按发布流程复跑 `release:check` 与 pack | P0 | 协调者合并本修复 → 发布者决定 push / publish；隔离 profile / 真实 DSH | `npm run release:check` 复跑通过（真实 Edge、lockfile、Host 通道结果如实记录）、`npm pack --dry-run --ignore-scripts --json` 包含两份 CLI 文档与 `src/cli-mock.js` 且不含 `docs/google/` / `test/`、隔离 profile 安装 `1.1.0` 后设置页显示 Mock 选项并能跑 Mock 闭环；README / TESTING / CHANGELOG / 两文档一致；真实 E2E 仍 blocked 时发布说明明确 Mock 预览并不得宣称真实 CLI 已上线 |
 | F-12 | 真实 CLI 的后续能力（`post` 输出、多轮 / 续聊 / 流式 / 会话恢复、并发上限、额外参数、诊断文件策略、共享 `config-policy.js`） | **未实现 / 待决定** | P2 | 用户确认 MVP 边界与方案 §8.5 open questions；真实 adapter 基础可用 | 按决定补契约与测试；若不在近期范围，在 README / 方案中保持明确的「不支持」说明，不静默回退或伪造 |
