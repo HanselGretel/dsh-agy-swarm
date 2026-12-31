@@ -1,0 +1,610 @@
+# 鲸群 CLI 模式接入方案（RFC / Roadmap）
+
+> **状态：Proposed（规划中，尚未实现）**
+>
+> 日期：2026-12-31
+>
+> 适用版本：`@tigaly/dsh-whale-pod` 当前正式版 **1.0.3**（规划基线 `4a45c68`，当前文档版 1.0.3 不含本功能）
+>
+> 目标宿主：DeepSeek Harness（DSH）0.4.x（CLI 执行器依赖 0.4.x 的外部子代理扩展点）；0.3.x 的降级边界见 §4.3
+>
+> 读者：想为本功能提交 PR 的贡献者、评审者、以及希望在本机试用 CLI 执行方式的用户
+>
+> 配套文档：[CLI 模式测试方案](./CLI-MODE-TEST-PLAN.zh.md) · [架构设计](./ARCHITECTURE.zh.md) · [README](../README.md)
+
+> **先读这一段。** 本文是功能规划与贡献路线图，**不代表 CLI 模式已经实现或可用**。截至本文定稿，仓库 1.0.3 没有任何 CLI 执行器代码，也没有真实 CLI 端到端验证记录。早期调查（讨论板 #5/#6/#13）记录本机当时没有 `codex` / `agy`；编写本文档时本机 PATH 上已可见 `codex`（`codex-cli 0.180.0`，`D:\tools\npm-global\codex.cmd`，仅做过 `--version` 与 `exec --help` 只读查看），`agy` 仍不在 PATH，二者均未做登录态与真实调用验证。所有未验证项都显式标注，不要把规划文字当作验收证据。
+
+---
+
+## 目录
+
+1. [摘要](#1-摘要)
+2. [背景与问题](#2-背景与问题)
+3. [已确认决策与 MVP 范围](#3-已确认决策与-mvp-范围)
+4. [目标架构与契约](#4-目标架构与契约)
+5. [生命周期与协议](#5-生命周期与协议)
+6. [改动面、文件所有权与实施阶段](#6-改动面文件所有权与实施阶段)
+7. [风险与缓解](#7-风险与缓解)
+8. [贡献者指南](#8-贡献者指南)
+9. [当前状态与非承诺声明](#9-当前状态与非承诺声明)
+
+---
+
+## 1. 摘要
+
+- **一句话**：保留现有 DSH 模型路由与进程内子代理不变，为 `worker` / `verifier` / `auditor` 增加一个独立的**执行方式（executor）**维度：`dsh`（缺省）、`codex`、`agy`；被选中的成员由本机安装的 Codex CLI / agy CLI 以**一次性（one-shot）子进程**执行，完成后把最终回答里的**结构化 JSON** 交回插件校验，翻译成讨论板上的 `report` / `review` / `post`。
+- **不做**：不把 CLI 伪装成 LLM provider / chat adapter；不动协调者、解读助理（narrator）、监控者（monitor）的 DSH 执行路径；不采用宿主官方 Codex bundle 自带的固定载荷（用户已选本机 CLI 路线）。
+- **权限**：插件设置提供 CLI 权限选项，**默认可写当前工作区（workspace-write）**；只读（read-only）可用；危险全权限（danger-full-access）必须由用户显式开启，插件不会自动升级权限，也不会自动重试提权。
+- **运行形态**：MVP 只做 one-shot。同一个成员可以被多次唤醒（例如 verifier 退回修改），但每次唤醒都是一次**全新的 CLI 调用**，由插件重放必要上下文；不支持 CLI 会话续聊、私信 CLI 成员、给 CLI 成员换模、`isolated` worktree、宿主重启后冷恢复。
+- **登录与凭据**：CLI 的安装、登录、模型选择、原生配置由用户在本机自行完成；插件不读写、不保存、不转发任何 CLI 凭据，也不把宿主 LLM 的 API key 注入子进程。
+
+---
+
+## 2. 背景与问题
+
+### 2.1 为什么在 API 模式之外要 CLI 模式
+
+现有鲸群 1.0.3 的成员全部通过 DSH 的 LLM 路由运行：成员的路由形状是 `{ provider, model, reasoningEffort? }`，由 `ctx.subagents.startActivation({ provider: 'spawn', childId: member.id, ... })` 创建进程内容器会话（`src/runtime.js`），模型调用、工具调用、审批与沙箱都由 DSH 宿主提供。用户已经可以用 DSH 支持的 API 提供方组合出不同的模型阵容。
+
+CLI 模式要解决的是另一类需求：用户本机已经安装并登录了完整的编程 Agent CLI（Codex CLI、agy CLI），希望把这些 **CLI 自带的 Agent 能力**（自己的工具集、文件编辑、终端、上下文管理与原生登录/额度）作为鲸群成员的执行后端，而不是再配置一套 API 提供方。它和“换一个模型 API”不是同一件事。
+
+### 2.2 CLI 是完整 Agent，不是 chat completion
+
+- 一个 chat completion 模型按协议返回文本或 DSH 的工具调用；DSH 子代理会话依赖这套协议来产生 `swarm_*` 工具调用、流式事件、模型选择与中断。
+- `codex exec` / `agy --print` 这类一次性 CLI 是**自带工具循环的完整 Agent**：给它任务，它自己读写文件、运行命令，最后给出一段最终回答。它在自己的会话里不认识 `swarm_report`、`swarm_review`、`swarm_post` 这些 DSH 工具，也不会产出 DSH 的 tool-call 协议。
+- 因此 CLI 成员与鲸群的接口只能是**文本进、结构化文本出**：插件把简报、板面上下文和输出契约写进提示词，CLI 在真实工作区里完成任务，最终回答按约定输出 JSON；插件校验后用现有板协议落账。
+
+### 2.3 方案比较
+
+| 方案 | 做法 | 结论 |
+| --- | --- | --- |
+| **A. CLI 当 LLM provider / adapter** | 通过 `ctx.llm.registerAdapter()` 或自建 chat adapter 把 CLI 注册成模型提供方，复用现有成员路由 | **不选**。CLI 是完整 Agent，无法可靠地按 DSH 的 tool-call 协议与流式事件工作；`swarm_*` 工具调用、模型/推理强度参数、审批与中断语义都对不上。只能做纯文本演示，无法承担 worker/verifier 的真实交付与验收。 |
+| **B. 另起一套 CLI 成员运行时** | 新做成套的 CLI 成员模型、会话记录、板面与恢复 | **不选**。重复实现现有讨论板、验收事实链、投递/游标/暂停机制，改动面和风险过大。 |
+| **C. 混合执行器（已认可方向）** | 保留现有 DSH 路由与 `spawn` 子代理完全不变；只在成员维度增加 `executor`。CLI 成员仍走现有 board/report/review/deliver 协议，只把“执行这一段工作”换成外部 one-shot 子进程 | **推荐**。对现有 API 模式零侵入，讨论板、独立验收、结构化证据、收队门禁全部复用。 |
+| **C2. C 的落地变体（用户已拍板，讨论板 #12）** | 自研薄驱动直接调用**本机安装的** `codex` 与 `agy` CLI；不使用宿主官方 bundle 自带的固定 Codex 载荷 | **MVP 采用**。两个 CLI 走同一套插件配置、权限与解析契约；不依赖官方 bundle 是否安装。 |
+
+### 2.4 与宿主官方 Codex bundle 的对比
+
+调查记录（讨论板 #9/#10、#13）显示：DSH 0.4.0-rc.2 在按需 bundle 目录里列出 `@deepseek-ai/dsh-subagent-codex`（以及 `-claude-code`），其描述是 “One-shot Codex subagent provider over the official app-server protocol”，自带固定版本的 `@openai/codex` 载荷，不要求本机 `codex` 可执行文件；它通过 `ctx.subagents.registerProvider()` 接入，但 desktop profile 并未安装/启用，也没有 agy 的官方 bundle。仓库内没有安装该包，本方案**不以它为依赖**。
+
+| 维度 | 宿主官方 Codex bundle | 本方案 C2（本机 CLI） |
+| --- | --- | --- |
+| 可执行来源 | bundle 自带固定版本载荷 | 用户本机安装、用户自己更新的 `codex` / `agy` |
+| 协议 | 官方 app-server JSON-RPC（one-shot 线程） | 自研驱动调用一次性 CLI 模式（Codex：`codex exec`；agy：打印/非交互模式，以安装后 `--help` 为准） |
+| 覆盖的 CLI | 只有 Codex | 同时覆盖 Codex 与 agy，共用权限/超时/解析框架 |
+| 权限控制 | bundle 的 profile 配置项（如 `permissionMode`） | 鲸群插件设置统一提供权限选项，映射到各 CLI 参数 |
+| UI | 走宿主 provider 配置 | 设置页“执行方式”选择器，与成员/角色默认路由联动 |
+| 用户选择 | 不在首期路线内 | **已确认采用**（讨论板 #12：使用本机 `codex` 与 `agy`，登录由用户完成） |
+| 冲突处理 | 官方 bundle 的 provider 名通常是 `codex` | 本方案注册带命名空间的内部 provider id（见 §4.3），避免与官方或社区 provider 重名 |
+
+官方 bundle 仍可作为用户自行安装的独立插件存在，但 MVP 不读取它、不假定它已启用、不在两者之间自动回退。
+
+---
+
+## 3. 已确认决策与 MVP 范围
+
+### 3.1 已确认决策（用户，讨论板 #12）
+
+1. **CLI 是执行方式，不是模型提供方**：为 `worker` / `verifier` / `auditor` 增加 `executor` 维度；协调者、解读助理（narrator）、monitor 仍走 DSH；现有 API 路由保持不变。
+2. **权限由插件设置提供**：**默认可写当前工作区**（让 CLI worker 能实际改代码）；危险的全权限必须用户显式开启；只读模式也可用。
+3. **CLI 来源是本机实际安装的 `codex` 与 `agy`**：不采用宿主官方 bundle 自带载荷作为首期 Codex 路线；安装与登录由用户完成。
+4. **MVP 先 one-shot**：成员的一次交付 = 一次独立 CLI 调用；结构化 JSON 交回讨论板；**不支持** CLI 成员私信、换模型、`isolated` worktree；重启/冷恢复、CLI 会话视图等列为后续。
+
+### 3.2 MVP 范围（in scope）
+
+| 项 | MVP 约定 |
+| --- | --- |
+| 可配置角色 | `worker`、`auditor`（含审计员），以及独立验收者 `verifier` |
+| 不可配置角色 | `coordinator`、`narrator`（解读助理 `@assistant`）、`monitor` 固定 `dsh` |
+| 执行方式取值 | `dsh`（缺省，行为与 1.0.3 一致）、`codex`、`agy` |
+| 配置入口 | 角色默认路由（`verifierRoute` / `auditorRoute`）、团队规则 worker、成员/`swarm_assign` 的 `route`、`verifier_route` |
+| 运行 | 外部 one-shot 子进程，工作目录为成员 `cwd` 或会话工作目录；一次交付一次运行；同一成员同一时间至多一个在途运行 |
+| 权限 | 插件级设置，三档：`read-only` / `workspace-write`（默认）/ `danger-full-access`（显式开启） |
+| 结果 | CLI 最终回答中的 JSON → `report` / `review` / `post`，沿用现有板协议与验收门禁 |
+| 板面 | 复用现有 report/review/evidence/rework/finish 流程；CLI 成员不新增独立会话视图 |
+| 可用性 | 设置页显示执行器是否可用（二进制是否可解析）；派工前预检；未安装/无法启动给出明确错误，不回退到其他模型或执行器 |
+| 兼容 | `executor` 缺省或为 `dsh` 时，旧配置、旧板、旧行为不变 |
+| 失败处理 | 任何失败、超时、取消、坏输出、越权输出都不伪造报告/验收；成员暂停并留 notice；绝不自动提权或换模型 |
+
+### 3.3 MVP 明确不做（out of scope）
+
+- CLI 成员的**私信**（`/swarm tell`、Web 面板“私信成员”）与 CLI 侧 `swarm_*` 工具调用。
+- 给 CLI 成员**换模型**（`/swarm model`、`swarm_manage model`、面板换模）；CLI 使用自己的默认模型/本机配置，插件不传 `-m`/模型参数（如需固定模型，由用户在自己的 CLI 配置里设置）。
+- CLI 成员的 **`isolated: true` worktree**（无法调用 DSH 的 `enter_worktree`，也没有子会话工作树事件）。
+- **冷恢复 / 重启续跑**：宿主重启后 CLI 成员的在途运行不可恢复，置 `paused` 并说明原因；不自动重放，避免重复副作用。
+- **CLI 会话续聊 / resume**（Codex `exec resume`、agy 会话、ACP、app-server 等）与流式进度展示、CLI 内部对话视图、CLI 成员在右侧栏打开子会话。
+- **协调者 / narrator / monitor 走 CLI**；把 CLI 当 LLM 提供方（方案 A）。
+- 宿主官方 Codex bundle 的安装、配置、联动与自动回退。
+- CLI 自己的权限提示/审批桥接（CLI 必须非交互完成；挂起等待审批由超时兜底）。
+- 登录自动化、凭据托管、额度/计费管理、CLI 版本管理。
+- Windows 以外的首期真机验收承诺（POSIX 作为兼容目标与测试项，不作为 MVP 发布门槛的必要条件，见测试方案）。
+
+---
+
+## 4. 目标架构与契约
+
+> 本节区分：**用户已确认**（§3）、**架构建议**（以下契约以 “建议/提议” 表述，实现时由 P1 冻结）、**待安装后验证**（标记 TODO）。
+
+### 4.1 总体架构
+
+```mermaid
+flowchart LR
+  subgraph DSH["DSH Host（现有，不变）"]
+    RT[SwarmRuntime]
+    SP[ctx.subagents<br/>spawn provider]
+    DSHMEM[worker/verifier/auditor 子会话]
+  end
+  subgraph WP["鲸群插件（新增部分用 ★）"]
+    BOARD[board.js<br/>报告 / 验收 / 发帖 / 门禁]
+    CFG[config.js / config-policy.js<br/>executor 契约]
+    EXE[★ 执行器路由<br/>member.route.executor]
+    PROV[★ 外部 one-shot provider<br/>registerProvider]
+    RUN[★ 共享 CLI runner]
+    AD1[★ Codex adapter]
+    AD2[★ agy adapter]
+    PARSE[★ 输出提取 / JSON 校验]
+  end
+  CLI1[本机 codex CLI]
+  CLI2[本机 agy CLI]
+
+  RT --> EXE
+  EXE -->|executor=dsh 或未设置| SP --> DSHMEM
+  EXE -->|executor=codex/agy| PROV --> RUN
+  RUN --> AD1 --> CLI1
+  RUN --> AD2 --> CLI2
+  CLI1 --> PARSE
+  CLI2 --> PARSE
+  PARSE -->|合法 JSON| BOARD
+  BOARD -->|现有 deliver / 唤醒| RT
+  CFG --> BOARD
+```
+
+要点：
+
+- **板面是唯一事实源**。CLI 只在工作区产生代码与最终 JSON；报告、验收、发帖、成员状态一律由插件通过现有 `board.js` 规则写入。
+- **DSH 路径零改动语义**：`executor` 缺省时完全走既有 `spawn` 分支、既有事件与既有冷恢复。
+- **CLI 分支自管运行句柄**：外部运行不是 DSH 子会话，不套用 `childId` / `sendMessage` / `selectModel` / `interrupt` / 子会话事件。
+
+### 4.2 路由与配置数据模型（P1 契约，建议）
+
+**路由对象**统一为：
+
+```jsonc
+// DSH 路由（旧形状，executor 缺省即 dsh）
+{ "provider": "ecloud", "model": "…", "reasoningEffort": "high" }
+
+// CLI 路由：只允许 executor；禁止混入 provider / model / reasoningEffort
+{ "executor": "codex" }
+{ "executor": "agy" }
+
+// 显式 dsh 也接受，但规范化时视同缺省（不写入 executor，保持旧输出字节兼容）
+{ "executor": "dsh", "provider": "ecloud", "model": "…" }
+```
+
+字段规则（建议由 `src/config-policy.js` 提供共享判定，Host 与 Client 共用）：
+
+| 规则 | 说明 |
+| --- | --- |
+| `executor` 取值 | `dsh` \| `codex` \| `agy`；缺省、`null` 或空串视同 `dsh`（与现有空路由字段的惯例一致，P1 冻结）；其他值（含大小写变体与未知串）拒绝 |
+| CLI 路由 | `executor` 为 `codex`/`agy` 时，`provider`/`model`/`reasoningEffort` 必须缺省或为空；任一非空 → 拒绝，报错点明“executor 与 provider/model/reasoningEffort 不能混用” |
+| DSH 路由 | `executor` 缺省或 `dsh` 时沿用现有规则：`provider`/`model` 成对，`reasoningEffort` 依赖显式 provider+model，长度受 `LIMITS` 约束 |
+| 规范化输出 | 已是 DSH 的路由不新增 `executor` 字段，旧配置与旧成员 route 的规范化结果保持字节兼容；CLI 路由才带 `executor` |
+| 角色限制 | `narratorRoute` 只接受 DSH 路由，写入 CLI executor 即拒绝；`verifierRoute`、`auditorRoute` 接受 DSH 或 CLI；`coordinator`/`monitor` 没有可配置执行器，恒为 DSH |
+| 黑名单 | `blockedModels` 只匹配 `provider/model`，对 CLI 路由不适用（CLI 没有 provider/model）；CLI 路由也不查询 `list_subagent_models` |
+| 预检 | CLI 路由不做 `allowedRoutes` 授权检查与 `ctx.llm.resolveCallConfig`，改为**执行器可用性预检**（可解析到可启动的 CLI + 宿主具备外部 provider 扩展点）；不预检登录态（登录只在真实调用时由 CLI 自己判断） |
+| `isolated` | CLI 路由与 `isolated: true` 互斥：`swarm_assign` 预检直接拒绝，不创建成员 |
+| 缺省继承 | 未写 route 的 worker/verifier 仍继承 DSH 默认/协调者路由，因此缺省永远是 `dsh`；CLI 只能显式配置（规则、角色默认路由、成员 route、`verifier_route`） |
+
+**各入口的字段落点**（建议）：
+
+| 入口 | 形状 | 说明 |
+| --- | --- | --- |
+| 规则 worker（`config.rules[].workers[]`） | 现有扁平 `provider/model/reasoningEffort` + 新增扁平 `executor?` | 与现有配置扁平风格一致；`normalizeWorker` 校验互斥；`resolveAutoAssignment` 把 `executor` 随候选名单带出（组装成成员 route） |
+| 角色默认路由（`verifierRoute` / `auditorRoute`） | 路由对象，可带 `executor` | `normalizeRoleRoute` 校验；`plan()` 第五个参数 `roleRoutes` 透传到成员 `route` 与 `routeOrigin: 'explicit'` |
+| `swarm_assign` worker | `workers[].route`（路由对象，可带 `executor`）；`isolated` 互斥 | 不新增顶层 provider/model；worker 规格中的 `route` 原样透传校验 |
+| `swarm_assign` verifier | `verifier_route`（路由对象，可带 `executor`） | 与 worker 同一路由校验器 |
+| 成员 route（board） | 路由对象，可带 `executor` | 新增可选 `executor`；旧板无该字段按 `dsh` 回放 |
+| `swarm_manage model` / `/swarm model` | `route` 仅接受 DSH 路由 | CLI 成员不支持换模；也不支持借换模把 DSH 成员切成 CLI（MVP 明确拒绝） |
+
+> 待 P1 冻结：上面“扁平 `executor?`（规则 worker）+ 路由对象 `executor`（其余入口）”的确切字段名与错误文案。实现不得在未冻结前同时支持两套互相矛盾的写法。
+
+**成员与 board 字段（建议）**：
+
+- `member.route.executor`：`codex` / `agy`（仅 CLI 成员存在；DSH 成员不写）。
+- `member.runId`（可选，仅诊断/展示）：外部 provider 返回的 run id，**不是**成员 id，不用于 `ctx.subagents.sendMessage` 等调用。
+- `member.started`：沿用现有字段语义（首条交付已被接受）；但 CLI 成员没有 DSH 子会话，所有 `ctx.subagents.sendMessage/prompt/selectModel/interrupt` 调用必须按 `executor` 分支绕开。
+- 板面投影 schema 必须显式声明新增可选字段（zod 会剥掉未声明键，见 `docs/ARCHITECTURE.zh.md` §3.4 的教训）；不提升 `stateVersion`（新增字段全是可选，旧记录照常回放）。
+
+**职责分工（建议）**：
+
+| 文件 | 职责 |
+| --- | --- |
+| `src/config-policy.js` | 共享的路由/执行器字段判定、互斥规则、权限枚举与默认值；Host/Client 同源 |
+| `src/config.js` | 规则 worker 与角色默认路由的 `executor` 规范化；`resolveAutoAssignment` 透传 `executor` |
+| `src/board.js` | `memberSchema` / `routeSchema` 增加可选 `executor`；`plan()` 透传；CLI 成员仍用现有 `report()` / `review()` / `message()` 写板 |
+| `src/tools.js` | `swarm_assign` 参数 schema（route 可带 executor）、`verifier_route`；预检分支（CLI 跳过 DSH 路由校验、改查执行器可用性）；`swarm_manage model` 对 CLI 成员拒绝；`isolated` 互斥 |
+| `src/runtime.js` | 预检分支、`drain()` 的 CLI 分支、运行句柄表、状态转换、取消/失败/重启处理、prompt 组装、结果译码后写板、现有私信/换模路径的拒绝 |
+| `src/remote.js` | `options` 增加 `executors`（id、available、version?、reason?）；`saveConfig` 不因本机缺 CLI 而拒绝保存（但保存时校验字段形状）；其余端点参数白名单不变（不新增 `tell` CLI 能力） |
+| `lib/client.js` | 设置页“执行方式 + CLI 权限”控件、模型字段隐藏/禁用、可用性提示、成员显示；中英文案 |
+| `index.js` | Config schema 增加 `cliPermission`（及可选 `cliTimeoutMs`）；在 `apply()` 注册外部 CLI provider，在 dispose 时清理 |
+| 新增 `src/cli-runner.js` | 共享进程运行器：启动、stdin、环境、cwd、缓冲上限、UTF-8、超时、取消、杀进程树；可注入 spawn 供测试 |
+| 新增 `src/cli-codex.js` / `src/cli-agy.js` | 各 CLI 的参数构造、权限映射、输出提取与终态判定、可用性探测 |
+| 新增 `src/cli-provider.js`（命名待定） | 用 `ctx.subagents.registerProvider()` 注册薄的外部 one-shot provider，把 activation 映射到 runner |
+
+### 4.3 执行器与 external one-shot provider 抽象（建议）
+
+**模块分层**：
+
+1. **执行器解析**：`resolveExecutor(route, ctx)` → `dsh` 或某个 CLI adapter；未知执行器在配置/派工阶段已拒绝。
+2. **共享 runner**（`cli-runner.js`）：与具体 CLI 无关。负责：
+   - 解析可执行文件：显式配置/环境变量覆盖（建议 `WHALE_CODEX_BIN` / `WHALE_AGY_BIN`，并兼容已有的 `AGY_BIN`）→ PATH 查找（Windows 按 `PATHEXT` 支持 `.exe`/`.cmd`/`.bat`；`.ps1` 是否需要 PowerShell 包装待定；`dsh-free-search` 的 `lib/agy.js` 只查 `.exe` 是其缺陷，不能照抄）→ 解析后的绝对路径缓存并带过期/手动失效。
+   - 启动：`spawn` 不经过 shell 拼接字符串；`.cmd`/`.bat` 经 `cmd.exe /c` 或等价安全启动；`windowsHide: true`；`cwd` 为成员/会话工作区；stdin 写入完整 prompt（避免 Windows 命令行长度限制；若某 CLI 不支持 stdin 提示词则回退到 argv 并明确上限，待校准）。
+   - 环境：默认最小 allowlist + 显式覆盖；不注入宿主 LLM 凭据；清洗已知 API key 环境变量（建议列表见 §4.5）。
+   - 捕获：stdout/stderr 分别收集，设缓冲上限（建议 16MB，参照 `dsh-free-search` 的取值；超限截断并标记，不得无限增长）；用 `Buffer` 收集后 `TextDecoder('utf-8')` 解码，避免分块切断多字节字符与 Windows 代码页乱码；统一处理 CRLF。
+   - 生命周期：运行方自管超时计时器（建议默认 15 分钟，可配置，数值 P1 冻结）和 `AbortSignal`；超时/取消 → 杀进程树（Windows `taskkill /PID <pid> /T /F`，POSIX 进程组/负 pid 或等价方式；先温和后强杀，宽限期建议 2–5 秒）；返回 `{ exitCode, signal, stdout, stderr, timedOut, aborted, durationMs, truncated }`。
+3. **CLI adapter**（每个 CLI 一个）：
+   - `buildInvocation({ prompt, cwd, permission, timeoutMs, schema })` → 可执行文件与参数、stdin。
+   - `parse(rawResult)` → `{ finalText, terminalOk, diagnostics }`，**必须校验终态**，不能只看退出码。
+   - `permissionArgs(mode)` → 各权限档参数；未校准项集中在一处并标注 TODO。
+4. **外部 one-shot provider**（`cli-provider.js`）：
+   - 在 `apply()` 中调用 `ctx.subagents.registerProvider()`（DSH 0.4.0-rc.2 的公开扩展点；`dsh-subagent/src/index.ts:573` 附近，具体签名以宿主类型为准）。建议注册**命名空间化的 provider id**：`whale-cli-codex`、`whale-cli-agy`，避免与官方 bundle 的 `codex` 或社区插件抢名字。注册失败/重名 → fail closed 并报告，不静默覆盖。
+   - 每个 CLI 执行器对应一个 provider；`startActivation(request)` 返回外部契约的句柄（形如 `{ info, result, dispose() }`，以宿主类型为准）：`info.id` 是 provider run id；`result` 是最终答案或错误；`dispose()` 取消并杀进程树 — 参见讨论板 #10 对 `types.ts:281-319` 的摘录。
+   - runtime 调用 provider 时传入最小必需字段（`provider`、`parent`、`prompt`、`delivery: 'caller'`、`signal`、`cwd` 等，**P2 对照宿主类型冻结**）；**不传** `childId`、`name`、`agentOptions`、`agentPreset`、`maxDepth`，也不假定 host 会为 CLI 运行创建子会话。具体 provider 方法名/字段以当前宿主源码为准。
+
+**成员 id 与 run id（关键差异）**：
+
+| 项 | DSH 成员 | CLI 成员 |
+| --- | --- | --- |
+| 身份 | `member.id` 同时是 DSH 子会话 id（`childId`） | `member.id` 只是鲸群成员 id；没有 DSH 子会话 |
+| 运行标识 | 宿主子会话 id/事件 | provider 的 `info.id`（run id），仅作诊断/去重，**不是成员 id** |
+| 启动 | `subagents.startActivation({ provider: 'spawn', childId: member.id, ... })` | 通过内部 CLI provider 启动；request 不含 `childId` |
+| 后续消息 | `subagents.sendMessage` / `prompt` | 不支持私信/续聊；新消息 = 新的 one-shot 运行 |
+| 换模型 | `selectModel` / 重新激活带 `agentOptions` | 不支持 |
+| 取消 | `subagents.interrupt(member.id, ...)` | `activation.dispose()`（或等效取消句柄）+ 杀进程树 |
+| 完成事件 | `subagent/start`、`subagent/end`、`agent/status` 等 | 以 `activation.result` 的 settle 为准（以及内部 abort/timeout）；不接子会话事件 |
+| 重启恢复 | 宿主冷恢复/游标重投 | 不可恢复：在途成员置 `paused` 并说明；不自动重跑 |
+
+**宿主兼容**：
+
+- `ctx.subagents.registerProvider` 在 DSH 0.4.x（调查为 0.4.0-rc.2）可用。`0.3.x` 若缺少该扩展点：插件启动不得失败，`options.executors` 中 `codex`/`agy` 标为 `available: false`（reason 指向“当前宿主不支持外部子代理 provider，请升级 DSH 或使用 dsh 执行方式”），DSH 路由完全照旧。切到 CLI 的 `swarm_assign` 在预检阶段拒绝并给出同样原因。
+- 不依赖 `ctx.llm.registerAdapter()`。
+- 该扩展点是否在所有 0.4.x 小版本都可用、外部 provider 的完整能力位（capabilities）与错误码：**待 P2 对照宿主源码/类型核对**。
+
+### 4.4 权限模型（建议映射，未验证处标 TODO）
+
+插件级权限设置（建议字段 `cliPermission`，三档枚举，缺省 `workspace-write`；`danger-full-access` 只有用户显式保存该值才生效）：
+
+| 权限档 | 默认 | 含义 | 与 CLI 参数的关系 | 状态 |
+| --- | --- | --- | --- | --- |
+| `read-only` | 否 | CLI 只能只读查看工作区，不能修改文件 | Codex：`-s read-only`（本机 `codex-cli 0.180.0` 的 `codex exec --help` 实际列出 `-s, --sandbox <SANDBOX_MODE>`，可选值 `read-only`、`workspace-write`、`danger-full-access`） | Codex 命令面已在本机 help 见到；**行为未实测**。agy 对应参数未验证 TODO |
+| `workspace-write` | **是** | CLI 可在当前工作区（成员 `cwd`）内改文件、跑命令；工作区之外不可写 | Codex：`-s workspace-write`（同上） | Codex 同上；**agy 待安装后对照 `--help` 校准**（其默认行为是否可写、是否需要 `--add-dir`/审批参数都未确认） |
+| `danger-full-access` | 否（必须显式开启） | 跳过 CLI 自身的沙箱/审批限制，可影响工作区之外 | Codex：`-s danger-full-access` 或 `--dangerously-bypass-approvals-and-sandbox`（本机 help 见到该 flag）；建议实现取其一并在 P2 固定。agy：参考 `dsh-free-search` 使用过 `--dangerously-skip-permissions`，但那是为搜索设置的，**不得**当作写任务的默认；是否与全权限等价待校准 | 仅在用户显式选择该档时使用；UI 必须给出警告与二次确认；测试只做隔离目录内的安全验证 |
+
+约束：
+
+- **CLI 的权限/沙箱与 DSH 审批独立**。DSH 的沙箱、审批与工具守卫不会自动约束 CLI 子进程内部的行为；插件能做的边界是：选对 CLI 权限参数、限定 `cwd`、清洗环境、超时/取消杀进程树、不自动提权。用户需理解“workspace-write”是 CLI 自己的沙箱语义。
+- **不可交互**：CLI 必须非交互完成。需要审批的 CLI 操作若在 one-shot 中挂起等待输入，会被插件超时终止并暂停成员；绝不向 CLI 喂自动批准。
+- **不自动重试提权**：权限不足 → CLI 失败 → 成员暂停 + notice，由用户决定是否在设置里显式开启更高权限后再恢复/重新派工。
+- 权限是**插件级**还是**成员级覆盖**：MVP 建议插件级全局一档（实现简单、用户心智清晰）；成员级覆盖列为待决定问题。无论哪种，`danger-full-access` 都需要显式用户动作。
+
+**Codex 调用模板（建议，P2 以安装版本 `--help` 校准）**：
+
+```text
+codex exec --json --skip-git-repo-check -C <cwd> -s <read-only|workspace-write|danger-full-access>
+  --output-last-message <临时文件> [--output-schema <临时 schema 文件>] -
+```
+
+- prompt 经 stdin 传入（`-` 表示从 stdin 读，本机 help 可见 `[PROMPT]` 说明“若省略或为 `-` 则从 stdin 读取”）。
+- `--json` 输出 JSONL 事件流；`--output-last-message` 写最终回答到文件；`--output-schema` 可引导最终回答符合 JSON Schema（是否对 `exec` 与最终消息生效需实测，TODO）。
+- 安全：临时文件放系统临时目录/隔离临时目录，权限收紧，用完删除；不要把临时文件路径或内容写入讨论板。
+- 本机（2026-12-31）`codex-cli 0.180.0` 的 `codex exec --help` 实际可见：`-s, --sandbox <SANDBOX_MODE>`（三档）、`--dangerously-bypass-approvals-and-sandbox`、`-C, --cd <DIR>`、`--skip-git-repo-check`、`--output-schema <FILE>`、`--json`、`-o, --output-last-message <FILE>`、子命令 `resume`/`fork`/`review`。**未做真实调用，登录态未查**；后续版本变化以安装后 help 为准。
+
+**agy 调用模板（待安装后校准，TODO）**：
+
+- 参考只读线索（讨论板 #6 对 `dsh-free-search@1.7.5` 的 `lib/agy.js` 摘录）：`agy -p <prompt> --output-format json [--model …] [--print-timeout 25s]`；`AGY_BIN` 优先；解析整段 JSON，`status` 为 `SUCCESS` 才算成功，结果取 `structuredOutput` / `structured_output` 或 `response` / `text`。
+- 本方案建议：prompt 走 stdin 或 `-p`（以 `agy --help` 为准）；`--output-format json`；**不**默认加 `--model`（用用户本机默认模型）与 `--dangerously-skip-permissions`；`--print-timeout` 若存在，应大于插件自身超时，且**绝不能**用 CLI 的 timeout/退出码代替终态校验。
+- agy 的权限三档如何映射、Windows 是否为 `.exe`/`.cmd` 包装、stdin 是否支持、`--json-schema` 是否存在：全部**待安装后按实际 help 校准**。
+
+### 4.5 认证、环境与凭据
+
+- 登录由用户在本机自行完成（例如 Codex 的 `codex login`；agy 的登录方式以其安装后 help/官方文档为准，需用户亲自操作浏览器/设备码）。插件**不自动登录、不打开登录流程、不弹交互、不读取或复制任何认证文件**。
+- 插件不保存凭据：不把 CLI 的 token/auth 文件路径写入配置或讨论板；CLI 自己从自己的用户目录读取登录态。
+- 环境清洗（建议默认）：父进程环境只透传允许列表——`PATH`、`PATHEXT`（Windows）、`HOME`/`USERPROFILE`、`SystemRoot`/`WINDIR`、`TEMP`/`TMP`、`COMSPEC`、`LANG`/`LC_ALL`、必要的 locale 变量，以及显式配置的覆盖项。**不**注入 DSH 的 provider 密钥（如 `OPENAI_API_KEY`、`GEMINI_API_KEY`、`GOOGLE_API_KEY`、`ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY` 等已知 key 变量默认剥离），避免子进程意外使用宿主凭据或把密钥带进日志。是否剥离用户自己设置的 API key（有些用户可能依赖环境变量登录 CLI）属于待决定问题；至少不得把密钥传给与其无关的 CLI 或写入任何板面/日志。
+- 不打印、不入库 `env` 全量；错误诊断只输出退出码与截断后的 stderr/stdout 片段，并做长度上限（建议 ≤ 2–4KB）与敏感模式过滤。
+- CLI 自身的联网、下载、插件/MCP 配置不在插件控制面内；worker 提示词要求它不要打印密钥，但这只是约束而非强隔离。
+
+---
+
+## 5. 生命周期与协议
+
+### 5.1 端到端时序
+
+```mermaid
+sequenceDiagram
+  participant C as Coordinator
+  participant RT as SwarmRuntime
+  participant B as board.js / Session
+  participant P as CLI provider + runner
+  participant X as codex / agy 子进程
+  participant U as 用户 / UI
+
+  C->>RT: swarm_assign(workers[].route={executor:'codex'})
+  RT->>RT: 校验路由（CLI 互斥）+ 执行器可用性预检
+  RT->>B: plan() 创建成员（waiting）
+  Note over RT: deliver() → drain()
+  RT->>RT: 组装 prompt（目标/brief/owns/acceptance/板面/输出契约）
+  RT->>P: startActivation({provider:'whale-cli-codex', parent, prompt, signal, cwd})
+  P->>X: spawn（非交互、权限参数、env 清洗）
+  X-->>P: 工作区副作用 + 最终回答 / 事件流
+  P-->>RT: result=最终文本 / error；dispose()=杀进程树
+  RT->>RT: 提取 JSON + schema/身份校验
+  alt 校验通过
+    RT->>B: report() / review() / post()（以成员身份，现有门禁）
+    RT->>RT: 更新成员状态（waiting / 唤醒验收者与协调者）
+    U->>U: 投影看到新帖与证据卡
+  else 失败/坏输出/超时
+    RT->>B: 成员 paused + fault + notice（不写假报告）
+  end
+```
+
+### 5.2 派工与预检
+
+- `swarm_assign` 对每个 worker/verifier 的 route 走统一校验（§4.2）。CLI 路由：跳过 `allowedRoutes` / `resolveCallConfig`，执行**执行器可用性预检**（二进制可解析 + 宿主支持注册外部 provider；不测登录态）。不可用 → 整批拒绝，不创建半支队伍，错误说明原因与可选动作（安装 CLI / 改用 `dsh` / 升级宿主）。
+- `isolated: true` + CLI → 在创建任何成员前拒绝。
+- 角色默认路由（`verifierRoute` / `auditorRoute`）里的 CLI executor：在开班前做同样的可用性预检；`narratorRoute` 的 CLI 在保存配置时即拒绝。
+- 自动路径（`/swarm` 规则候选、Web 启动、常驻开关）沿用“命中规则只提案”的 1.0.x 契约：候选名单带 `executor`，真正的 CLI 预检在协调者 `swarm_assign` 时执行；若开班前对配置中的显式路由做预检且发现 CLI 不可用，按现有路由预检失败模式处理（手动入口报错、自动入口写日志/板面说明），绝不静默换成 DSH。
+
+### 5.3 运行与 prompt 组装
+
+一个 CLI 成员一次交付的 prompt 至少包含（建议模板，P2 冻结）：
+
+1. **角色与身份**：你是 `@name`（worker / verifier / auditor），为鲸群的一轮工作交付；不能调用 `swarm_*` 工具（它们不存在），一切板面动作由交回的结构化 JSON 完成。
+2. **目标**：整个 board 的 `objective`。
+3. **任务简报**：该成员当前的 `brief`（含 owns、禁区、验收标准），以及它在板上的简报帖号 `briefNo`。
+4. **板面上下文**：与本成员相关的近期公开帖——自己的上一份报告、指向自己的 review（`verdict: changes` 时必须带给 worker）、协调者的修订/补充、验收者的核验要求；以及有界化的板面摘要（例如最近 N 帖，超出截断并标注；完整历史可让 CLI 自行运行 `swarm_board`？不存在——**不要**让 CLI 读 DSH 板，摘要由插件负责）。
+5. **工作区与约束**：`cwd` 的绝对路径；权限档位（只读/可写/全权限）；Git 提交协议（若可写：只 stage 自己 owns 的精确路径，绝不 `git add -A` / `git add .`，不 amend/reset/rebase，提交后用 `git show --stat <sha>` 核对；提交哈希写入报告）；不改 owns 之外的文件；不打印凭据；不执行登录。
+6. **输出契约**：明确要求最终回答只包含一个符合 schema 的 JSON 对象（可放在 ```json 围栏中，允许少量说明文字），给出字段说明与一个最小示例；强调“没有完成任务就不要伪造报告；失败就如实说明并给出非零想法”——但如果 CLI 失败退出，插件同样不会写报告。
+7. **角色专属**：
+   - worker：必须提交 `type: "report"`，`brief` 等于简报帖号；`evidence` 必填，`changes`/`checks`/`notRun` 尽量如实填写（未运行的检查写 `notRun`，不得写成 pass）。
+   - auditor：同 worker 的报告格式；没有验收者。
+   - verifier：必须提交 `type: "review"`，针对指定 worker 的指定 `report` 帖号；`verification` 至少一条 `confirmed` 才能 `pass`；不得编辑产品文件（沿用 verifier 只报告不修复）；可重新运行它依赖的检查。
+   - `post`：如果当前角色允许公开发言，可输出 `type: "post"` 作为给协调者/相关成员的公开信息；不允许凭空 @ 不存在的人。
+
+- 大小边界：prompt 组装设上限（简报本身最长 10,000 字符；板面摘要与控制段各自设上限，超限截断并在 prompt 中说明），防止把整个讨论板塞进一次调用。
+- **每次唤醒都是新运行**：CLI 没有 DSH 会话记忆。成员被再次唤醒（例如 review `changes` 退回、协调者公开发帖点名、修订简报）时，runtime 以最新板面快照重新组装 prompt，启动新的 one-shot；不复用上一次 CLI 进程或会话。同一成员同一时刻只允许一个在途运行：运行期间到达的待收帖子留在 outbox，本次 settle 后再排下一次 drain（与 DSH 成员“working 时不重入”的语义一致）。
+- 成员状态建议：等待投递 `waiting` → 运行中 `working` → 成功写板后回到 `waiting`（等待新帖子/验收）；失败/取消/坏输出 → `paused`（取消/移除等沿用既有 `killed`/移除语义）。在 board 上对 CLI 成员显示执行器（如 `CLI: codex`）。
+
+### 5.4 取消、超时、失败与权限拒绝
+
+| 情形 | 检测 | 行为 |
+| --- | --- | --- |
+| `/swarm stop`、`removeMember`、`revise`、板轮换、运行时 dispose | 现有取消入口 | 中止 signal + `activation.dispose()` + 杀进程树；不把任何迟到输出写入板；成员状态按既有语义（停止/移除/killed/暂停） |
+| 超时 | runner 自己的计时器（建议默认 15 分钟，可配置）到点 | 杀进程树；成员 `paused`；notice 写明超时与耗时；不写报告。**不依赖** CLI 自己的超时退出码 |
+| 非零退出 / 被信号终止 | `exitCode !== 0` 或 `signal` 非空 | 不写报告；`paused` + fault（退出码 + 截断的 stderr/stdout 尾部，已脱敏）；若退出码为 0 但终态缺失/不完整也按失败处理 |
+| CLI 部分输出但 exit 0（agy `--print-timeout` 已知风险，见 #6） | 终态校验：缺最终消息、`status !== SUCCESS`、缺少完成标记 | 按失败处理，绝不把半截输出当报告；`paused` + notice |
+| CLI 未安装/无法启动（ENOENT/EACCES/包装器错误） | 预检或启动时报错 | 预检阶段：派工/开班前拒绝；运行期：`paused` + notice |
+| 未登录/认证失效 | CLI 自身的退出码/stderr（可能提示登录） | `paused` + notice；**不**自动登录、不等待浏览器/设备码，由超时兜底；用户登录后重新投递或重新派工 |
+| 权限不足/沙箱拒绝 | CLI 返回非零/错误信息；或成员报告如实写失败 | `paused` + notice；**不自动提权重试**；不换模型/执行器 |
+| 输出非法 JSON | 解析失败 | `paused` + notice（含截断后的错误位置/片段）；不写报告 |
+| 输出 schema 不符 / 未知字段 / 必填缺失 / 类型错误 | 严格校验 | `paused` + notice（指出字段）；不写报告/验收 |
+| 输出与板面事实冲突（brief/worker/report 号不对、越权 verdict、非指定 verifier） | 写板前一致性校验（复用 board.js 的既有门禁） | 拒绝写入；`paused` + notice；不伪造、不自动修正 |
+| 大输出 / 超长 stderr | 缓冲上限 | 截断并标记 `truncated`；notice 只带摘要（≤ 建议 2–4KB）；不 OOM |
+| 运行中宿主重启/冷加载 | 启动时重建状态发现 CLI 成员在途 | 置 `paused` + fault（“CLI 运行在宿主重启后已丢失，无法恢复；请重新派工或改用 DSH”）；不自动重启 CLI。`recoverMember` 对 CLI 成员直接拒绝并给同样指引（建议；待 P1 冻结） |
+
+### 5.5 结果 JSON 契约（建议，P1 冻结）
+
+**Worker report**（`worker` / `auditor` 的最终回答）：
+
+```json
+{
+  "type": "report",
+  "brief": 17,
+  "evidence": "实现了 X；核心检查通过；残留风险 Y。",
+  "changes": "commit <sha>；仅修改 docs/… 与 README.md（或：未改文件，只读调查）",
+  "checks": [
+    { "command": "npm run check", "result": "pass", "output": "exit 0", "evidenceRef": "pr 描述 / 日志" },
+    { "command": "真机 E2E", "result": "not_run" }
+  ],
+  "notRun": "未运行真实 E2E：本机未登录 CLI"
+}
+```
+
+- `type` 必填，`report`；`brief` 必填，必须等于 prompt 给出的简报帖号（与 `swarm_report` 的 `brief=<已收到简报帖号>` 同义）；`evidence` 必填非空；`changes`、`checks`、`notRun` 可选，但字段形状与 `swarm_report` 现有结构化证据一致（`checks[].result ∈ pass|fail|not_run`，每条含 `command`、`result`，可选 `output`、`evidenceRef`）。长度/数量上限沿用现有 `src/tools.js`/`src/board.js` 的 `swarm_report` 校验（P1 对照冻结，不另造一套）。
+- 不接受 worker 输出 `verdict`、`review`、`pass`；verdict 只能由指定 verifier 的 `review` 产生。
+
+**Verifier review**（`verifier` 的最终回答）：
+
+```json
+{
+  "type": "review",
+  "worker": "docs",
+  "report": 23,
+  "verdict": "pass",
+  "evidence": "核对了改动范围与 npm run check 输出；…",
+  "verification": [
+    { "claim": "仅修改 owns 文件", "method": "inspect", "observed": "git show --stat 只列出 3 个文件", "outcome": "confirmed" },
+    { "claim": "真实 E2E 通过", "method": "rerun", "command": "…", "observed": "未执行", "outcome": "unverified" }
+  ],
+  "residualRisk": "未覆盖真实 CLI 登录场景"
+}
+```
+
+- 字段与 `swarm_review` 保持一致：`worker`、`report`（被验收报告的帖号）、`verdict ∈ pass|changes`、`evidence`、`verification`（至少一条且 `pass` 至少一条 `confirmed`）、`residualRisk` 必填；核验方式 `method ∈ rerun|inspect`，结论 `outcome ∈ confirmed|refuted|unverified`。由运行时把成员身份与当前 board 校验后调用现有 `review()`，旧报告/越权 verifier 一律拒绝。
+
+**Post**（可选，允许公开交流的角色）：
+
+```json
+{ "type": "post", "text": "简要进展或给 @coordinator 的说明", "to": ["coordinator"] }
+```
+
+- 作者身份由运行时固定为当前成员，不接受 CLI 指定 `from`；`to` 必须是当前 board 的合法成员名（与 `swarm_post` 的提及解析一致）；不允许冒充 `system`/`user`/协调者，不允许借此发私信。
+
+**解析与校验策略（建议，P1 冻结）**：
+
+1. 只取 CLI 的**最终回答文本**（Codex：`--output-last-message` 文件/最终消息事件；agy：JSON 信封的最终 `response`/`structured_output`）。stdout 的 JSONL 事件流不是报告，不从中拼报告。
+2. 最终回答允许前后说明文字与 Markdown 围栏。解析顺序：优先最后一个 ` ```json `（或无语言标记）围栏中完整的 JSON 对象；没有围栏时从末尾向前扫描平衡的 `{…}` 候选（正确处理字符串、转义与嵌套）。若出现**多个**都能通过 schema 且内容不同的候选 → 视为歧义，拒绝并暂停（不猜）。BOM、CRLF、首尾空白先规范化。
+3. 严格 schema：未知顶层字段/枚举外取值/缺失必填 → 拒绝（避免静默丢字段或误读）；校验失败的错误只写入截断后的 notice。
+4. **板面一致性校验**不可省略：`brief` 必须等于当前简报号；`worker`/`report` 必须是当前 pending 的匹配项；任何一条不满足都不写板。写板本身再走 `board.js` 既有门禁，形成双保险。
+5. 失败的 CLI 运行/解析永远不产生 report/review/post；notice 是 `@system` 的系统说明，不是伪造的成员发言。
+
+### 5.6 写板与唤醒后续成员
+
+- 成功的 worker report：以成员身份追加 `report` 帖（`briefNo`、`evidence`、`changes`、`checks`、`notRun`），成员 `verdict = pending`；随后沿用现有 deliver/monitor 逻辑：首次报告触发未启动的 verifier，协调者在安静窗口收到投递；CLI verifier 收到的是报告摘要与核验要求，作为它下一次 one-shot 的输入。
+- 成功的 verifier review：以 verifier 身份追加 `review` 帖；`pass` 通知协调者（收件人按现有规则是协调者），`changes` 唤醒 worker（下一次 one-shot 带 review 发现）；旧报告/旧验收的失效规则不变（revise/重新派工使旧验收失效）。
+- auditor：报告落板即可收尾（无 verifier），`finish` 规则不变。
+- 由 `change()`/投影驱动的 UI、事实链（`src/facts.js`）、PR 验收导出与 `/swarm board` 命令不需要为 CLI 做特例——它们读到的仍是同一套 board 事件与结构；仅需在成员展示上补执行方式标签与恢复入口的明确拒绝。
+
+### 5.7 重启后处理
+
+- CLI 运行完全在内存与子进程里：宿主重启/插件实例销毁后，run 句柄与子进程（若未被 OS 清理）都不可作为宿主子会话恢复。
+- 重建投影时，凡 `executor` 为 `codex`/`agy` 且状态为 `working` 的成员，标记 `paused` 并写入 fault/notice（原因：“CLI 执行在宿主重启后不可恢复；请重新派工或改用 dsh 执行”）。`waiting` 但存在未消费 outbox 的 CLI 成员同理不自动启动——MVP 不自动重放已开始过的工作；由协调者/用户显式重新派工（或 P1 决定显式恢复=新运行，但绝不隐式续跑）。
+- 现有 DSH 成员的冷恢复、游标重投与验收恢复逻辑保持原样，不受影响。
+
+### 5.8 与现有 DSH 路由的兼容 / 回归边界
+
+- **旧配置**：无 `executor`、无 `cliPermission` 的配置规范化输出不因本功能改变（DSH 路由不写 `executor`；`cliPermission` 缺省按默认值处理，是否写入规范化对象由 P1 决定并加回归测试锁住）。
+- **旧 board**：无 `executor` 的成员按 `dsh` 回放；不提升 `stateVersion`。投影 schema 只新增可选字段（`executor`、`runId` 等）。
+- **旧行为**：`swarm_assign` 不带 executor、`verifier_route` 不带 executor、`/swarm model`、`/swarm tell`、`isolated: true`（DSH 成员）等路径全部保持 1.0.3 行为；`test/` 现有用例必须全部通过，不允许削弱断言。
+- **CLI 配置对 DSH 成员无影响**：`cliPermission` 仅作用于 CLI 子进程；DSH 成员的审批/沙箱仍由 DSH 控制。
+
+### 5.9 MVP 不支持的路径与建议错误文案
+
+> 文案为建议（现有 Host 错误多为英文、UI 有中英文），最终措辞在 P1/P4 冻结；要求是“明确拒绝 + 说明原因与替代动作”，不能静默忽略或回退。
+
+| 路径 | 行为 | 建议文案 |
+| --- | --- | --- |
+| CLI 路由混入 provider/model/effort | 保存配置/派工拒绝 | `executor=codex cannot be combined with provider/model/reasoningEffort. Use either a CLI executor or a DSH route.` |
+| 给 CLI 成员发私信（`/swarm tell`、Web 私信） | 拒绝，不启动运行、不写板 | `CLI members do not support private messages. Post on the board or reassign with a new brief.` |
+| `swarm_manage model` / `/swarm model` 指向 CLI 成员，或把目标 route 设为 CLI | 拒绝 | `CLI members cannot switch models. Their model is chosen by the local CLI configuration.` |
+| `isolated: true` + CLI 路由 | `swarm_assign` 预检拒绝 | `CLI members do not support isolated worktrees. Use a shared workspace with owns, or use the dsh executor.` |
+| 协调者 / narrator / monitor 配 CLI | 配置保存或开班拒绝 | `Only worker, verifier and auditor can use a CLI executor.` |
+| CLI 不可用（未安装/宿主不支持外部 provider） | 预检拒绝（不建成员） | `CLI executor "codex" is not available: <reason>. Install it on this machine or choose the dsh executor.` |
+| 启动时 CLI 消失/不可执行 | 成员暂停 + notice | `CLI executor failed to start: <reason>. The member is paused; nothing was reported.` |
+| 运行超时 | 杀进程树，暂停 + notice | `CLI run timed out after <ms>ms and was terminated. No report was created.` |
+| 输出不是合法契约 JSON | 暂停 + notice | `CLI produced no valid result JSON (<reason>). The member is paused; no report was created.` |
+| 未登录/认证失败 | 暂停 + notice | `CLI exited with code <n> (authentication may be required). Sign in to the CLI on this machine, then retry.` |
+| 重启后在途 CLI 成员 | 暂停 + notice | `This CLI run was lost when Whale Pod restarted and cannot be resumed. Reassign the work or use the dsh executor.` |
+
+---
+
+## 6. 改动面、文件所有权与实施阶段
+
+> 参考讨论板 #9 §6 的分组，但按用户拍板的 **C2（本机 CLI，自研驱动）** 调整：Codex 与 agy 都由鲸群自研适配器驱动，不依赖 `@deepseek-ai/dsh-subagent-codex` 与社区 provider。每组以互斥文件所有权划分，便于并行 PR；实际 PR 可按贡献者能力合并阶段，但契约（P1）先冻结。
+
+| 阶段 | 建议所有者范围（文件所有权） | 交付物 | 依赖 |
+| --- | --- | --- | --- |
+| **P1 契约冻结** | `src/config-policy.js`、`src/config.js`、`src/board.js` 及 `test/config*.test.*`、`test/board*.test.*`、`test/team-role-route*` | `executor` 字段/互斥/规范化；板成员 schema 可选 `executor`；`cliPermission` 枚举与默认；规则候选透传；旧配置/旧板字节兼容；错误文案表与纯函数判定（`swarm_assign` 参数 schema 与预检的实际改动归 P3） | 无 |
+| **P2 CLI runner 与适配器** | 新增 `src/cli-runner.js`、`src/cli-codex.js`、`src/cli-agy.js`、`src/cli-provider.js`；新增 `test/cli-runner.test.*`、`test/cli-codex.test.*`、`test/cli-agy.test.*`、`test/cli-provider.test.*` 及测试 fixture（不进真实路径） | 可注入 spawn 的运行器：可执行文件解析、env 清洗、stdin/cwd、UTF-8、缓冲上限、超时/取消杀树；Codex/agy 参数构造与输出提取、终态校验、权限映射（未验证项集中 TODO）；外部 one-shot provider 适配（注册命名空间 id、run id、dispose） | P1 的接口形状；可与 P4 并行 |
+| **P3 Runtime / Tools / Remote / 注册** | `src/runtime.js`、`src/tools.js`、`src/remote.js`、`index.js`（Config schema、provider 注册）+ 新增 `test/runtime-cli.test.*`、`test/tools-cli.test.*`、`test/remote-cli.test.*`、`test/index-cli*.test.*` | drain 的 CLI 分支与运行句柄表；prompt 组装；结果译码写板；取消/超时/失败/重启处理；不支持路径拒绝；`options.executors`；`cliPermission` 保存；宿主 0.3.x 降级；保持缺省路径字节/行为不变 | P1 冻结 + P2 接口；由 P3 集成 |
+| **P4 UI / 文档** | `lib/client.js`、`lib/typert.host.js`（仅在 options 形状需要时）、`README.md`、`docs/ARCHITECTURE.zh.md`、`CHANGELOG.md`、`TESTING.md`（如需要）、`docs/CLI-MODE-*.zh.md`（本功能实现后更新状态）、`test/client*.test.mjs`、`test/whale-ui*.test.mjs` | 设置页“执行方式 + CLI 权限”控件、CLI 时隐藏/禁用 provider/model/effort、可用性提示与危险权限二次确认；成员页 CLI 标签；中英文案；文档与架构更新 | P1 契约；options 形状与 P3 对齐 |
+| **P5 真机验收与发布** | 发布者/协调者：`package.json`（版本，建议 minor，如 1.1.0）、`package-lock.json`、`CHANGELOG.md`、`TESTING.md` 验收记录、`docs/ACCEPTANCE` / PR 验收单；`package.json files[]` 决定是否随包发布 CLI 文档 | 在真实 DSH 0.4.x + 已登录的 `codex` 与 `agy` 上跑完测试方案 §4 的 E2E 与失败路径；0.3.x 降级验证；发布门槛与回滚说明 | P1–P4 合并后；需要真实 CLI 与登录 |
+
+**跨组验证命令（在源码检出根目录执行；改动涉及 UI/Remote 时必跑）**：
+
+```sh
+npm test
+npm run check
+node tools/guard-shortcuts.mjs --require-diff
+node tools/check-metadata.mjs
+node tools/browser-check.mjs        # 或 SWARM_PREVIEW_BROWSER_TEST=1 跑相关 UI 用例，按 TESTING.md
+npm run release:check               # 发布前由发布者执行
+```
+
+- 修改 `lib/typert.host.js`/Remote 描述符或 `src/typert.js` 时必须按 [架构文档 §9](./ARCHITECTURE.zh.md) 的同步流程运行 `node tools/sync-wire.mjs --write` 并跑 contract/client/remote 测试。
+- 修改 `lib/client.js` 后必须跑离线预览与真实 Edge 检查（见 `TESTING.md`）。
+- 本规划文档自身（docs-only）不修改源码；其验收仅要求 `npm run check` 与文档检查，见测试方案 §4 T-REG。
+
+**验证层级说明**：`npm run check` 只做语法与元数据/同步校验，不能证明运行时行为；`npm test` 默认套件不含真实 CLI 与真实 Edge；真实 CLI E2E 必须人工按测试方案执行并记录证据。
+
+---
+
+## 7. 风险与缓解
+
+| # | 风险 | 表现 | 缓解 |
+| --- | --- | --- | --- |
+| 1 | 本机无 CLI / 未登录 | 预检失败或运行时认证错误；无法验收 | 设置页清晰提示与可用性原因；派工预检不建半支队伍；失败暂停不伪造；E2E 列为人工门槛；插件永不自动登录 |
+| 2 | CLI 输出格式随版本漂移 | JSON 字段/包装/事件流变化；解析失败 | 只把最终回答当契约；严格 schema + 明确错误；版本探测写入诊断；参数与解析集中在 adapter；测试覆盖噪声/围栏/坏样例；不把 stdout 事件流当报告 |
+| 3 | 退出码陷阱（agy `--print-timeout` 可能 exit 0 但输出不完整） | 半截输出被误当成功 | 终态校验（`status`/最终消息/完整性），退出码 0 不等于成功；插件自己的超时与杀树为准；测试 T-OUT/T-CLI-RUN 强制覆盖 |
+| 4 | 权限/沙箱认知错位 | 用户以为 DSH 沙箱约束 CLI；或默认只读干不了活 | 文档明确“CLI 权限独立”；默认 `workspace-write` 已由用户确认；危险档需显式开启 + 警告；只用 CLI 参数表达权限；不自动提权 |
+| 5 | 副作用不可回滚 | CLI 已改文件/提交/删文件，随后失败/取消/超时 | 提示词与 brief 要求只改 owns、小步提交；失败只暂停不自动重跑；取消杀树但不承诺回滚；测试在临时仓库进行 |
+| 6 | 并发与 owns 约束无强制隔离 | 多个 CLI 共享工作目录互相覆盖 | 沿用 owns 约定与 briefing 规则；default 不提供 isolated（明确拒绝）；建议后续加 CLI 并发上限（`cliMaxConcurrency`，待决定）与调度说明；真实 E2E 用临时仓库 |
+| 7 | 宿主重启丢运行 | CLI 进程/结果丢失；成员卡 working | 恢复时置 paused + 明确 fault；不自动续跑；DSH 冷恢复不受影响 |
+| 8 | 宿主版本兼容 | 0.3.x 无 `registerProvider`；0.4.x 扩展点签名变化 | 启动时能力检测；不可用则标记 unavailable 并拒绝 CLI 路由，DSH 路径不变；P2/P3 对照宿主类型并加 fake provider 契约测试；发布前真实宿主验证 |
+| 9 | 安全与凭据泄漏 | 子进程继承宿主 API key；stderr/临时文件/日志泄漏 token | 环境 allowlist + 已知 key 剥离；不读取/不保存 auth 文件；错误片段截断脱敏；不把完整 env/日志写板；文档要求用户自行登录 |
+| 10 | Windows / 跨平台进程处理 | `.cmd/.ps1` 不可直接 exec、编码乱码、杀不掉孙进程 | 可执行文件解析支持 `.cmd`/`.bat` 并显式测试；UTF-8 Buffer 解码；Windows `taskkill /T /F` + POSIX 进程组；超时/取消用小间隔集成测试验证无孤儿进程 |
+| 11 | 输出被伪造/越权 | CLI 自报 pass、自报其他成员、引用旧 brief | 运行时固定作者身份；板面一致性校验 + `board.js` 既有门禁；worker 不能发 review；pass 需指定 verifier 且至少一条 confirmed；未知/歧义输出拒绝 |
+| 12 | 测试缺口与 CI 无法覆盖真实 CLI | 假 CLI 全绿但真机不通 | 明确分层：fake 自动化只证明协议与进程处理；真实 E2E 人工必做并记录版本/结果；CI 默认不跑真实 CLI；退出标准单列（见测试方案 §7） |
+| 13 | 成本/耗时/资源 | 长任务占满进程/CPU；多次唤醒重复上下文 | 超时上限与可配置；一次交付一个在途；prompt 有界截断；测试大输出；并发上限列为待决定问题 |
+| 14 | 用户误解“CLI 模式已可用” | 文档/UI 未标明 Proposed | 本阶段文档显式标注 Proposed/未实现；README 仅放规划链接；实现前不发布版本、不改默认行为 |
+
+---
+
+## 8. 贡献者指南
+
+### 8.1 准备本机 CLI（人工）
+
+1. 按各自官方渠道安装：`codex` 与 `agy`（本机 `codex-cli 0.180.0` 已通过 npm 全局目录可见；`agy` 安装方式与可执行名以官方文档为准，截至本文编写时 PATH 未找到 agy）。
+2. 用户本人完成登录（例如 `codex login`；agy 的登录方式以安装后 help 为准），**不要把账号、token、验证码写进仓库、issue、PR 或讨论板**。
+3. 只读确认：`codex --version`、`codex exec --help`、`codex login status`（如果该子命令存在）；`agy --version`、`agy --help`（以及实际非交互 help）。把版本/help 摘要记录到 PR 的“真机环境”一栏，不粘贴凭据或认证文件内容。
+4. 本机环境：Node ≥ 24.9.0、npm、Windows 10/11 或 POSIX shell、DSH 0.4.x（开发测试可用 fake provider 覆盖大部分逻辑）。
+
+### 8.2 用 fake CLI 做自动化
+
+- 自动化测试不依赖真实 CLI、不需要登录、不产生费用：通过注入 spawn（单元）或临时目录里的 fake 可执行脚本（集成/契约）模拟。
+- fake CLI 需覆盖的行为清单、目录布局与样例见 [测试方案 §5](./CLI-MODE-TEST-PLAN.zh.md#5-测试数据与-fixture-建议)。
+- 真实 E2E 默认跳过/不加入 `npm test` 的必跑集；若加环境变量 opt-in，必须保证未设置时完全不影响现有套件。
+
+### 8.3 提 PR 的最低要求
+
+- **先开 issue/讨论**：涉及契约字段名、权限档位、错误文案的变更，先在 issue 中对齐 §8.5 的待决定问题，避免大改后返工。
+- 按 §6 的阶段拆分 PR，保持文件所有权互斥；一个 PR 不要同时改 P1 契约与 P3 运行时（除非是同一维护者的小步提交且测试齐全）。
+- 需要新增/更新的测试：至少覆盖 §4 的单元、契约（fake CLI）、集成（runtime 假宿主/假 provider）、Remote/UI（若改设置页）与回归；不得通过删改现有断言来让测试变绿。
+- 需要更新的文档：`README.md`（功能状态说明，实现前保持“规划中”）、`docs/ARCHITECTURE.zh.md`（合并后架构）、`CHANGELOG.md`（实现版本）、`TESTING.md`（真机步骤）、本 RFC 与测试方案的“状态/当前未验证项”。
+- 本地验证命令（在 PR 描述中记录实际输出摘要，不贴长篇日志）：`npm test`、`npm run check`、`node tools/guard-shortcuts.mjs --require-diff`、`node tools/check-metadata.mjs`；UI 改动加 `node tools/browser-check.mjs`/真实 Edge 检查；真实 CLI E2E 按测试方案人工执行并把环境/结果/跳过项写进 PR。
+- 提交里不要包含任何凭据、登录产物、真实 CLI 日志中的敏感内容或 `docs/google/` 参考材料。
+
+### 8.4 当前未验证清单（实现前需逐项确认）
+
+| 项 | 现状 | 何时验证 |
+| --- | --- | --- |
+| `codex` 登录态与真实 `codex exec` 行为 | 本机仅见 `codex-cli 0.180.0` 与 help；未查登录、未真实调用 | P2/P5 真机 |
+| `codex exec --output-schema` 对最终回答的约束效果 | 本机 help 列出该 flag；行为未验证 | P2/P5 |
+| `agy` 是否已安装、可执行名/路径、版本、help | 编写本文档时 PATH 未找到；安装任务状态以讨论板最新报告为准 | P2 前 |
+| `agy` 的打印/非交互入口、`--output-format json`、schema、stdin、权限参数、`--print-timeout` 语义 | 仅来自 `dsh-free-search` 参考实现与社区资料（#5/#6/#9），均未在本机 CLI 上验证 | P2 校准 |
+| `agy` 在默认（不加 `--dangerously-skip-permissions`）下能否以 `workspace-write` 语义工作 | 未知 | P2 真机 |
+| 宿主 `ctx.subagents.registerProvider()` 外部 one-shot 精确签名、能力位、错误码、`dispose()` 语义 | 来自 #9/#10 的调查摘要；未在本分支实现中复核 | P2/P3 |
+| 宿主 0.3.x 无该扩展点时的运行时表现 | 未验证 | P3/回归测试 |
+| Windows 子进程树终止、`.cmd` wrapper、UTF-8 分块解码 | 设计已考虑，未用真实 CLI 验证 | P2 契约/真机 |
+| POSIX 环境（路径、进程组、wrapper） | 未验证 | P2/P5（可选） |
+| 设置页/Remote options 实际渲染 | 未实现 | P4 |
+| 真实 E2E（Codex/agy worker → report → verifier → finish） | **未执行** | P5 |
+
+### 8.5 待决定问题（open questions，不替用户预设答案）
+
+1. 权限设置的粒度：仅插件级全局一档，还是允许角色/成员覆盖？`danger-full-access` 的“显式开启”是否需要在 UI 二次确认之外再加一个独立布尔开关？
+2. `cliTimeoutMs` 与其他 CLI 默认值（建议 15 分钟、输出缓冲 16MB）是否合适？是否需要分角色/分任务时长配置？
+3. 是否限制同时运行的 CLI 数量（`cliMaxConcurrency`）与资源消耗提示？
+4. 规则 worker 的字段是扁平 `executor?` 还是统一改成嵌套 `route` 对象？（本文建议前者；改嵌套会影响旧配置兼容，需谨慎。）
+5. CLI 成员接收公开 `post`/修订后重新运行是否算 MVP 范围？还是 MVP 只允许首次 brief 与 review 退回触发？（本文按“新消息 = 新 one-shot”设计；需冻结边界。）
+6. 是否支持 `post` 类型输出（以及是否把中间进展限定在最终回答的 `post` 中）？
+7. 是否允许用户在插件里为 CLI 传额外参数/模型（例如 `codex -m`、`agy --model`）？MVP 默认让用户在本机 CLI 配置里设置模型，是否需要覆盖？
+8. 失败/原始输出是否保留诊断文件、保留多久、放在哪里（必须避免把密钥写盘/写板）？
+9. 宿主 0.3.x 用户的 CLI 功能是“明确不可用”还是值得做版本门禁的额外提示/文档？
+10. 宿主官方 Codex bundle 后续是否作为备选/共存提供？本 MVP 是否需要在 `options.executors` 中说明“官方 bundle 已安装但本插件不自动使用”？
+11. Windows `.ps1` 包装是否支持（经 PowerShell 启动）还是只支持 `.exe/.cmd/.bat`？
+12. 共享工作区下多个 CLI worker 并发时的资源与冲突提示是否需要插件强制（MVP 建议只沿用 owns 约定，不强制隔离）？
+
+---
+
+## 9. 当前状态与非承诺声明
+
+- 本文是 **Proposed 规划文档**，用于在 GitHub 上公开征集贡献者、评审与 PR；**不代表 CLI 模式已实现**，也不构成发布承诺。
+- 截至 2026-12-31：
+  - 仓库 1.0.3 没有任何 CLI 执行器、CLI 配置字段或 CLI 测试；`npm test` 通过与否只反映现有代码，不覆盖本功能。
+  - 本机没有完成任何真实 CLI 端到端验证：早期探测（#5/#6/#13）时 `codex`、`agy` 均未安装；本文编写时本机可见 `codex-cli 0.180.0`（仅 `--version` 与 `exec --help` 只读查看），`agy` 仍不在 PATH；二者登录态与真实 prompt 均未验证。
+  - 所有 CLI 参数、行为、退出码与权限语义都以安装后实际 `--help`/实测为准；本文中标注“建议/TODO/待校准”的部分不得当作已验证事实。
+- 实现完成后，更新本文状态为 Implemented（注明版本与 PR）、补充实测结果与环境记录，并同步更新 [测试方案](./CLI-MODE-TEST-PLAN.zh.md) 的当前状态与未执行项；在此之前，README 与插件 UI 不得宣称“支持 CLI 模式”。
+
+---
+
+*相关讨论：讨论板 #9（架构调查）、#10（调查摘要）、#12（用户确认的设计前提）、#13（verifier 复核）、#17（本规划任务）。本文由鲸群 @cli-plan-author 整理；问题与补充请直接在 GitHub issue / PR 中提出。*
