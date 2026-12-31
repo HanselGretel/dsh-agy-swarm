@@ -21,9 +21,10 @@ const end = source.indexOf(endMarker)
 assert.ok(start >= 0 && end > start, 'pure-function extraction markers must exist')
 const context = vm.createContext({ PACKAGE: '@tigaly/dsh-whale-pod', SERVICE: 'dsh-whale-pod', URL, crypto: globalThis.crypto })
 vm.runInContext(`${source.slice(start + startMarker.length, end)}\nglobalThis.pureApi = {
-  unwrapRemoteResult, descriptorsFor, argsCodec, isRoundWrite, createComposerDraftBook, briefVersion, createWorker, createRule, isPlainObject, stableJson,
+  unwrapRemoteResult, descriptorsFor, argsCodec, isRoundWrite, createComposerDraftBook, briefVersion, createWorker, createRule, isPlainObject, stableJson, text,
   LIMITS, missingRouteField, normalizeConfig, cleanConfig, validateConfig, parseKeywords, utf8Length, moveItem,
   prepareOptions, buildRule, addTeamRule, findMatchingTeam, teamSelectionKey, commonWorkerRoute, updateRuleTaskTypes, withWorkerRole, uniqueAlias, withConfigurationMetadata,
+  normalizeExecutor, isCliRoute, fallbackExecutors, normalizeExecutors, formatRouteLabel, formatRoutePrimaryLabel, mergeWorkerRoute, firstWorkerRoute,
   commandBoardId, boardStats, filterPosts, buildGraph, recordedVerdict, reviewOf, nextRoundAction,
   browserStorage, normalizeWhaleTab, whaleTabStorageKey, readWhaleTab, writeWhaleTab,
   WHALE_SIDE_TAB,
