@@ -3,7 +3,14 @@ import { validAlias } from './alias.js'
 import { DEFAULT_MAX_WORKERS_PER_ROUND, DEFAULT_QUIET_MS, LIMITS, blockedModelKey,
   missingRouteField, sanitizeDisplayName } from './config-policy.js'
 
-export { DEFAULT_MAX_WORKERS_PER_ROUND, DEFAULT_QUIET_MS, LIMITS, sanitizeDisplayName }
+// CLI 执行方式（executor）维度：dsh 是缺省执行路径，不写入路由；codex/agy 是 CLI 路由。
+// 注意：不要把这些判定放进 config-policy.js —— 它会被 tools/sync-wire.mjs 原样内嵌进
+// lib/client.js，改动会让未同步的 client 在 npm run check 里报 stale；那不属于本切片。
+const CLI_EXECUTORS = Object.freeze(['codex', 'agy'])
+const isCliExecutor = value => typeof value === 'string' && CLI_EXECUTORS.includes(value)
+const isCliRoute = route => route !== null && typeof route === 'object' && isCliExecutor(route.executor)
+
+export { CLI_EXECUTORS, DEFAULT_MAX_WORKERS_PER_ROUND, DEFAULT_QUIET_MS, LIMITS, isCliExecutor, isCliRoute, sanitizeDisplayName }
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = message => { throw new Error('Invalid swarm configuration: ' + message) }
@@ -33,8 +40,24 @@ function optionalText(target, key, value, field, max) {
   if (normalized) target[key] = normalized
 }
 
+/**
+ * Read an optional executor. Absent, null, empty string and "dsh" all normalize to the
+ * legacy DSH executor (returned as ''), so old configurations never gain an executor key.
+ * CLI executors are returned as-is; unknown values and case variants are rejected.
+ */
+function executorField(value, field) {
+  if (value === undefined || value === null) return ''
+  if (typeof value !== 'string') fail(`${field} must be one of dsh, codex or agy.`)
+  const executor = value.trim()
+  if (!executor || executor === 'dsh') return ''
+  if (!isCliExecutor(executor)) fail(`${field} must be one of dsh, codex or agy.`)
+  return executor
+}
+
 /** Exact, case-sensitive provider/model policy shared by every activation and route-selection path. */
 export function assertRouteAllowed(route, blockedModels = []) {
+  // blockedModels 只匹配 provider/model；CLI 路由没有 DSH 模型，不参与黑名单匹配。
+  if (isCliRoute(route)) return
   if (typeof route?.provider !== 'string' || typeof route?.model !== 'string') return
   const key = `${route.provider}/${route.model}`
   if (blockedModels.includes(key)) {
@@ -48,19 +71,35 @@ function normalizeWorker(input, path) {
   const model = text(input.model ?? '', `${path}.model`, LIMITS.model, false)
   const reasoningEffort = input.reasoningEffort === undefined || input.reasoningEffort === null ? undefined
     : text(input.reasoningEffort, `${path}.reasoningEffort`, LIMITS.reasoningEffort, false)
-  const missing = missingRouteField({ provider, model, reasoningEffort })
-  if (missing === 'provider' || missing === 'model') fail(`${path}: provider and model must either both be set or both be empty to inherit the coordinator.`)
-  if (missing === 'reasoningEffort') fail(`${path}.reasoningEffort requires an explicit provider and model.`)
+  // 规则 worker 的规范形态是扁平 executor（与 provider/model 的扁平风格一致）；
+  // 同时接受冻结契约里写到的规则 worker route.executor 形状，统一归一成扁平 executor。
+  const nestedRoute = isObject(input.route) ? input.route : undefined
+  const rawExecutor = input.executor !== undefined ? input.executor : nestedRoute?.executor
+  const executor = executorField(rawExecutor, `${path}.executor`)
+  const nestedMixed = nestedRoute && ['provider', 'model', 'reasoningEffort'].some(key => {
+    const value = nestedRoute[key]
+    return value !== undefined && value !== null && value !== '' && String(value).trim() !== ''
+  })
+  let routeFields
+  if (executor) {
+    if (provider || model || reasoningEffort || nestedMixed) {
+      fail(`${path}: executor "${executor}" cannot be combined with provider, model or reasoningEffort. Use either a CLI executor or a DSH route.`)
+    }
+    routeFields = { executor }
+  } else {
+    const missing = missingRouteField({ provider, model, reasoningEffort })
+    if (missing === 'provider' || missing === 'model') fail(`${path}: provider and model must either both be set or both be empty to inherit the coordinator.`)
+    if (missing === 'reasoningEffort') fail(`${path}.reasoningEffort requires an explicit provider and model.`)
+    routeFields = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) }
+  }
   const worker = {
     name: alias(input.name, `${path}.name`),
     brief: text(input.brief, `${path}.brief`, LIMITS.brief),
-    provider,
-    model,
+    ...routeFields,
   }
   optionalText(worker, 'role', input.role, `${path}.role`, LIMITS.role)
   // 显示名只用于界面展示，不参与 @提及、唤醒或验收匹配，因此允许任意可见字符（含中文）。
   optionalText(worker, 'displayName', sanitizeDisplayName(input.displayName), `${path}.displayName`, LIMITS.displayName)
-  if (reasoningEffort) worker.reasoningEffort = reasoningEffort
   if (input.group !== undefined && input.group !== null && String(input.group).trim()) {
     worker.group = alias(input.group, `${path}.group`)
   }
@@ -83,6 +122,16 @@ function normalizeRoleRoute(value, field, blockedModels) {
   const model = text(value.model ?? '', `${field}.model`, LIMITS.model, false)
   const reasoningEffort = value.reasoningEffort === undefined || value.reasoningEffort === null ? undefined
     : text(value.reasoningEffort, `${field}.reasoningEffort`, LIMITS.reasoningEffort, false)
+  const executor = executorField(value.executor, `${field}.executor`)
+  if (executor) {
+    if (provider || model || reasoningEffort) {
+      fail(`${field}: executor "${executor}" cannot be combined with provider, model or reasoningEffort. Use either a CLI executor or a DSH route.`)
+    }
+    if (field === 'narratorRoute') {
+      fail(`${field}: Only worker, verifier and auditor can use a CLI executor; narratorRoute only accepts a DSH route.`)
+    }
+    return { executor }
+  }
   const missing = missingRouteField({ provider, model, reasoningEffort })
   if (missing === 'provider' || missing === 'model') {
     fail(`${field}: provider and model must either both be set or both be empty to use the default route.`)
@@ -238,11 +287,11 @@ export function resolveAutoAssignment(input, objective) {
     // 显示名只是 UI 标签，但必须随规则候选名单一起带进提案，否则规则候选成员
     // 永远只剩 @别名（0.7.0 的 displayName 只覆盖了显式 swarm_assign，这里补上）。
     ...(worker.displayName && { displayName: worker.displayName }),
-    ...(worker.provider && { route: {
+    ...(worker.executor ? { route: { executor: worker.executor } } : worker.provider ? { route: {
       provider: worker.provider,
       model: worker.model,
       ...(worker.reasoningEffort && { reasoningEffort: worker.reasoningEffort }),
-    } }),
+    } } : {}),
     ...(worker.group && { group: worker.group }),
     ...(worker.cwd && { cwd: worker.cwd }),
   })))

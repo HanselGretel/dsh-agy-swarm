@@ -12,6 +12,15 @@ const isPlainObject = value => {
 }
 const snapshot = board => ({ board: structuredClone(board) })
 
+// 本轮 CLI 调用层是 Mock 预览：两个执行器始终可选，但绝不代表真实 codex/agy 已安装或登录。
+// 新数组每次返回，调用方修改 options.executors 不会污染后续请求。
+function mockExecutors() {
+  return [
+    { id: 'codex', label: 'Codex CLI（Mock）', available: true, mock: true },
+    { id: 'agy', label: 'agy CLI（Mock）', available: true, mock: true },
+  ]
+}
+
 function argsOf(value, allowed) {
   if (!isPlainObject(value)) throw new TypeError('@tigaly/dsh-whale-pod: endpoint args must be a plain object')
   for (const key of Object.keys(value)) {
@@ -130,7 +139,7 @@ export class SwarmRemote {
 
   async options(args) {
     argsOf(args, [])
-    const options = configurationOptions(this.getConfig())
+    const options = { ...configurationOptions(this.getConfig()), executors: mockExecutors() }
     if (typeof this.ctx.llm?.listProviders !== 'function') return { ...options, providers: [], providerError: 'The Host LLM catalog is unavailable.' }
     try {
       const providers = await waitWithSignal(this.rt.lifetime.signal, () => this.ctx.llm.listProviders())
