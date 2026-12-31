@@ -17,6 +17,8 @@ const workerConfig = z.object({
   name: z.string().max(32),
   displayName: z.string().max(LIMITS.displayName),
   brief: z.string().max(LIMITS.brief),
+  // CLI executor for a rule worker (flat, matching provider/model); absent/'dsh' is the DSH path.
+  executor: z.string().max(16),
   provider: z.string().max(LIMITS.provider).default(''),
   model: z.string().max(LIMITS.model).default(''),
   role: z.string().max(LIMITS.role),
@@ -37,6 +39,7 @@ const ruleConfig = z.object({
 // union 里的空串分支让旧的“清空”写法（narratorRoute: ''）通过 schema 再交给 normalizeConfig。
 const roleRouteConfig = z.union([
   z.object({
+    executor: z.string().max(16),
     provider: z.string().max(LIMITS.provider).default(''),
     model: z.string().max(LIMITS.model).default(''),
     reasoningEffort: z.string().max(LIMITS.reasoningEffort),
