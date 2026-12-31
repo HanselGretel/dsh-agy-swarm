@@ -2,13 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
-import { EVENT, LEAD, MONITOR, byName, line, note, narratorMember, openBoard, plan, retire } from './board.js'
+import { EVENT, LEAD, MONITOR, byName, line, note, narratorMember, openBoard, plan, report, retire, review } from './board.js'
 import { waitWithSignal } from './abort.js'
 import { boardIsLive } from './auto.js'
 import { MemberScheduler } from './scheduler.js'
 import { repositoryOf } from './seam.js'
 import { canResume, narratorTrigger, pendingForMember, recoveryTicket } from './delivery.js'
 import { DEFAULT_MAX_WORKERS_PER_ROUND, assertRouteAllowed, resolveAutoAssignment } from './config.js'
+import {
+  DEFAULT_CLI_PERMISSION, assertCliAvailable, assertCliRouteShape, createCliMock, isCliRoute, normalizeMemberRoute, parseCliResult,
+} from './cli-mock.js'
 
 // DSH parses user messages for slash commands. Tag injected guidance as a
 // plugin notice and strip the command so it cannot re-enter this plugin.
@@ -54,7 +57,9 @@ export function proposalText(assignment, defaultRoute) {
     ? `${defaultRoute.provider}/${defaultRoute.model}`
     : 'the coordinator model'
   const roster = assignment.workers.map((worker, index) => {
-    const route = worker.route ? `${worker.route.provider}/${worker.route.model}` : `${inherited} (inherited)`
+    const route = isCliRoute(worker.route)
+      ? `CLI: ${worker.route.executor} (mock)`
+      : worker.route ? `${worker.route.provider}/${worker.route.model}` : `${inherited} (inherited)`
     const label = worker.displayName ? ` (${worker.displayName})` : ''
     return `${index + 1}. @${worker.name}${label} · ${route}\n   ${worker.brief}`
   })
@@ -92,6 +97,17 @@ const isChild = member => member.role === 'worker' || member.role === 'verifier'
 // isChild 仍然只算交付角色（投递、统计、空轮、收队都不含 narrator）；
 // hasChildSession 才是「这个成员底下真的挂着一个子会话，收队/重启要一起处理」。
 const hasChildSession = member => isChild(member) || member.role === 'narrator'
+
+/** True for a route that declares a CLI executor (known or unknown); such a member has no DSH child session. */
+const declaresCliExecutor = route => route !== null && typeof route === 'object'
+  && route.executor !== undefined && route.executor !== null && route.executor !== '' && route.executor !== 'dsh'
+
+/** A CLI run lives only in this process; a Host restart cannot resume it. */
+const CLI_RESTART_FAULT = 'This CLI run was lost when Whale Pod restarted and cannot be resumed. Reassign the work or use the dsh executor.'
+
+const routeKey = route => JSON.stringify(isCliRoute(route)
+  ? ['cli', route.executor]
+  : [route.provider, route.model, route.reasoningEffort])
 // 显式路由准入也覆盖 narrator：它有真实子会话，配置的 narratorRoute 必须过宿主允许列表，
 // 不能因为 isChild 不含它而冒充继承绕过校验。它仍不计入交付人数/进度/收队门禁。
 const explicitRouteGate = member => isChild(member) || member.role === 'narrator'
@@ -164,12 +180,17 @@ const EMPTY_ROUND_TTL_MS = 10 * 60 * 1000
 const USER_CANCEL_WINDOW_MS = 15_000
 
 export class SwarmRuntime {
-  constructor(ctx, projection, quietMs, appendRecord, getConfig = () => ({})) {
+  constructor(ctx, projection, quietMs, appendRecord, getConfig = () => ({}), options = {}) {
     this.ctx = ctx
     this.projection = projection
     this.quietMs = quietMs
     this.appendRecord = appendRecord
     this.getConfig = getConfig
+    // CLI executor seam: the default is the deterministic in-process mock. A future real
+    // codex/agy executor can be injected here with the same invoke(request, signal) contract.
+    this.cliMock = options.cliMock ?? createCliMock()
+    // In-flight CLI (mock) runs by member id. These are not DSH child sessions.
+    this.cliRuns = new Map()
     this.scheduler = new MemberScheduler(job => this.drain(job))
     this.timers = new Map()
     // 合并汇报的保底冲刷定时器（按 boardId）。见 deliver / deferCoordinatorDelivery。
@@ -236,7 +257,19 @@ export class SwarmRuntime {
     if (total > max) {
       throw new Error(`Too many workers: ${total} (maxWorkersPerRound ${max}). Finish or retire workers first.`)
     }
-    for (const member of delta.add) assertRouteAllowed(member.route, config.blockedModels ?? [])
+    for (const member of delta.add) {
+      if (declaresCliExecutor(member.route)) {
+        const executor = assertCliRouteShape(member.route)
+        assertCliAvailable(executor)
+        if (!['worker', 'verifier', 'auditor'].includes(member.role)) {
+          throw new Error('Only worker, verifier and auditor can use a CLI executor.')
+        }
+        if (member.isolated) {
+          throw new Error('CLI members do not support isolated worktrees. Use a shared workspace with owns, or use the dsh executor.')
+        }
+      }
+      assertRouteAllowed(member.route, config.blockedModels ?? [])
+    }
   }
 
   // The read, validation and append happen in one JS turn. Await only after commit.
@@ -396,23 +429,26 @@ export class SwarmRuntime {
       return this.start(root, objective, attachments, delivery)
     }
     const roleRoutes = { verifierRoute: assignment.config.verifierRoute, auditorRoute: assignment.config.auditorRoute }
-    const routes = new Map(assignment.workers.filter(worker => worker.route).map(worker => {
-      const route = worker.route
-      return [JSON.stringify([route.provider, route.model, route.reasoningEffort]), route]
-    }))
+    const routes = new Map(assignment.workers.filter(worker => worker.route)
+      .map(worker => [routeKey(worker.route), worker.route]))
     // 规则命中只提案、不创建成员；路由预检不因此跳过：规则里的显式 worker 路由与配置的
     // verifier/auditor 默认路由都在开板前校验（协调者随后用 swarm_assign 派工时还会再校验）。
     for (const route of [
       ...(roleRoutes.verifierRoute ? [roleRoutes.verifierRoute] : []),
       ...(roleRoutes.auditorRoute && assignment.workers.some(worker => worker.role === 'auditor') ? [roleRoutes.auditorRoute] : []),
     ]) {
-      if (route) routes.set(JSON.stringify([route.provider, route.model, route.reasoningEffort]), route)
+      if (route) routes.set(routeKey(route), route)
     }
     // Reject unauthorized or unavailable configured routes before creating a board.
-    await Promise.all([...routes.values()].map(route => this.validateRoute(root, route, signal)))
+    await Promise.all([...routes.values()].map(route => this.validateMemberRoute(root, route, signal)))
     const defaultSelection = await this.resolveDefaultRoute(root, signal)
     const policy = assertStillCurrent()
-    for (const route of routes.values()) this.assertRouteAuthorized(root, route)
+    for (const route of routes.values()) {
+      if (declaresCliExecutor(route)) {
+        assertCliRouteShape(route)
+        assertCliAvailable(route.executor)
+      } else this.assertRouteAuthorized(root, route)
+    }
     // open checks round ownership once and invokes prepare synchronously before its first append.
     // 1.0.0：规则命中不再有「自动建队」例外——自动开关、显式 /swarm 命令与 Web 启动都只
     // 提案、不建成员：规则只会匹配关键词，看不出「一个人更快」。预检流程（路由校验、取消、
@@ -457,6 +493,9 @@ export class SwarmRuntime {
   }
 
   assertRouteAuthorized(root, route) {
+    if (declaresCliExecutor(route)) {
+      throw new Error('CLI routes are not DSH routes: only worker, verifier and auditor members may use a CLI executor, and they bypass DSH route authorization.')
+    }
     assertRouteAllowed(route, this.policy().blockedModels ?? [])
     // Current DSH keeps this policy in the Host setting and samples it for every
     // delegation. Its legacy Session event is log-only and may be absent or stale.
@@ -505,14 +544,45 @@ export class SwarmRuntime {
 
   async validateRoute(root, route, signal) {
     if (!route) return
-    this.assertRouteAuthorized(root, route)
-    await this.preflightRoute(root, route, signal)
+    if (isCliRoute(route)) throw new Error('Only worker, verifier and auditor can use a CLI executor.')
+    if (declaresCliExecutor(route)) {
+      throw new Error(`Unknown CLI executor "${String(route.executor)}". Supported executors: codex, agy.`)
+    }
+    const target = route.executor === 'dsh' ? normalizeMemberRoute(route) : route
+    this.assertRouteAuthorized(root, target)
+    await this.preflightRoute(root, target, signal)
     // Policy may have changed while the provider catalog or call config was in flight.
-    this.assertRouteAuthorized(root, route)
+    this.assertRouteAuthorized(root, target)
+  }
+
+  /**
+   * Preflight for a worker / verifier / auditor route. CLI routes check only that the
+   * executor is known and available (the mock is always available); DSH routes keep the
+   * existing authorization + call-config preflight unchanged.
+   */
+  async validateMemberRoute(root, route, signal) {
+    if (!route) return
+    if (declaresCliExecutor(route)) {
+      const executor = assertCliRouteShape(route)
+      assertCliAvailable(executor)
+      signal?.throwIfAborted?.()
+      return
+    }
+    const target = route.executor === 'dsh' ? normalizeMemberRoute(route) : route
+    await this.validateRoute(root, target, signal)
   }
 
   /** A member is blocked when either its projected or its distinct live route is blocked. */
   assertMemberRouteAllowed(root, member) {
+    if (isCliRoute(member.route)) {
+      assertCliRouteShape(member.route)
+      assertCliAvailable(member.route.executor)
+      return
+    }
+    if (declaresCliExecutor(member.route)) {
+      // Unknown executor value (or a mixed CLI route) is rejected, never treated as DSH.
+      assertCliRouteShape(member.route)
+    }
     const liveRoute = member.started ? this.ctx.agents.get(member.id)?.model?.current?.() : undefined
     const effectiveRoute = member.route ?? liveRoute ?? root.model.current()
     assertRouteAllowed(effectiveRoute, this.policy().blockedModels ?? [])
@@ -534,6 +604,9 @@ export class SwarmRuntime {
   /** The sole Host prompt sink for both Web and slash-command direct messages. */
   async promptMember(root, member, text, signal) {
     this.assertNotSwitching(root, this.board(root), member)
+    if (declaresCliExecutor(member.route)) {
+      throw new Error('CLI members do not support private messages. Post on the board or reassign with a new brief.')
+    }
     this.assertMemberRouteAllowed(root, member)
     return this.ctx.subagents.prompt({ requestId: randomUUID(), childSessionId: member.id,
       delivery: 'steer', content: [{ type: 'text', text }] }, signal)
@@ -627,6 +700,10 @@ export class SwarmRuntime {
 
   async recoverMember(root, board, member, expected) {
     this.assertNotSwitching(root, board, member)
+    if (declaresCliExecutor(member.route)) {
+      throw new Error(`CLI member @${member.name} cannot be resumed in place: a CLI run is one-shot and is not recoverable. `
+        + 'Reassign the work with a new brief, or post a new instruction to start a fresh run; otherwise use the dsh executor.')
+    }
     const pending = pendingForMember(board, member)
     if (!isDeepStrictEqual(expected, recoveryTicket(member, pending))) {
       throw new Error('Delivery changed. Check the current assignment and retry if needed.')
@@ -688,6 +765,20 @@ export class SwarmRuntime {
         } else {
           // Native selection and the board projection can be briefly out of sync; either one may block.
           this.assertMemberRouteAllowed(root, m)
+          if (isCliRoute(m.route)) {
+            // CLI members have no DSH child session: run the (mock) external executor instead of the
+            // spawn provider. The run is one-shot, starts in the background and settles through the board.
+            const executor = m.route.executor
+            const prompt = this.cliPrompt(board, m, text, executor)
+            this.change(root, boardId, { update: [{ id: m.id, state: 'working', fault: '',
+              started: true, cursor: pending.at(-1).no, deliveryHold: null }] })
+            if (signal.aborted || !this.current(root, boardId)) return
+            const snapshot = this.current(root, boardId)
+            const live = snapshot.members.find(item => item.id === m.id)
+            if (!live || live.state === 'killed') return
+            this.launchCliRun(root, boardId, live, snapshot, executor, prompt, signal)
+            return
+          }
           if (m.role === 'narrator' && m.route) {
             // 已启动的解读助理经 sendMessage 唤醒，不会重新携带 agentOptions：唤醒前把活会话
             // 拉回成员上保存的配置路由，保证每一轮确实使用配置的模型与推理强度。
@@ -763,6 +854,119 @@ export class SwarmRuntime {
   hostName(member) {
     // DSH's sibling catalog outlives a board. Keep aliases reusable on subsequent runs.
     return member.name.slice(0, 23) + '-' + member.id.slice(0, 8)
+  }
+
+  /** Prompt handed to a CLI executor: identity, brief, board context and the output contract. */
+  cliPrompt(board, member, text, executor) {
+    const contract = member.role === 'verifier'
+      ? 'A verifier returns {"type":"review","worker":"<worker>","report":<pending report post number>,'
+        + '"verdict":"pass|changes","evidence":"...","verification":[{"claim":"...","method":"rerun|inspect",'
+        + '"observed":"...","outcome":"confirmed|refuted|unverified"}],"residualRisk":"..."} against the current '
+        + 'pending report; a pass needs at least one confirmed verification entry and a non-empty residualRisk.'
+      : `A ${member.role} returns {"type":"report","brief":${member.briefNo ?? '<current brief post number>'},`
+        + '"evidence":"...","changes":"...","checks":[{"command":"...","result":"pass|fail|not_run",'
+        + '"output":"...","evidenceRef":"..."}],"notRun":"..."}. Never report a check you did not run as pass '
+        + 'and never fabricate evidence.'
+    return [
+      `Swarm objective:\n${board.objective}`,
+      `You are @${member.name} (${member.role}) for this Whale Pod round. A CLI executor "${executor}" (mock mode in this build) `
+        + 'runs this one-shot delivery. The board is written only from your final JSON result by the runtime; you cannot call swarm_* tools.',
+      `Your public brief:\n${member.brief}`,
+      member.briefNo ? `briefNo: ${member.briefNo}` : '',
+      `Shared board:\n${text}`,
+      'Output contract: the final answer must contain exactly one JSON object inside a ```json fence (or a single balanced JSON object). ' + contract,
+    ].filter(Boolean).join('\n\n')
+  }
+
+  /**
+   * Start one CLI (mock) run for a member that is already marked working. The run is
+   * asynchronous: drain() returns immediately so the assignment publishes do not wait
+   * for the executor. Settling writes the board through report()/review() and wakes
+   * the next actors through the existing deliver() path.
+   */
+  launchCliRun(root, boardId, member, board, executor, prompt, jobSignal) {
+    const controller = new AbortController()
+    const signal = AbortSignal.any([jobSignal, this.lifetime.signal, controller.signal])
+    const run = { controller, root, boardId, memberId: member.id, executor, promise: null }
+    this.cliRuns.set(member.id, run)
+    const request = {
+      executor, role: member.role, permission: this.policy().cliPermission ?? DEFAULT_CLI_PERMISSION,
+      cwd: member.cwd ?? null, prompt, member, board,
+    }
+    const settle = async result => {
+      if (signal.aborted || this.closed || !this.current(root, boardId)) return
+      try {
+        await this.finishCliRun(root, boardId, member, executor, result)
+      } catch (error) {
+        // A board race or a closed round after the write attempt is not a CLI result failure.
+        if (!signal.aborted && !this.closed) this.ctx.logger.warn('Swarm CLI settlement: ' + faultText(error))
+      }
+    }
+    run.promise = Promise.resolve()
+      .then(() => this.cliMock.invoke(request, signal))
+      .then(result => settle(result), error => {
+        if (signal.aborted || this.closed || !this.current(root, boardId)) return
+        this.failCliRun(root, boardId, member, executor, error, 'run')
+      })
+      .catch(error => {
+        if (!this.closed) this.ctx.logger.warn('Swarm CLI settlement: ' + faultText(error))
+      })
+      .finally(() => { if (this.cliRuns.get(member.id) === run) this.cliRuns.delete(member.id) })
+  }
+
+  async finishCliRun(root, boardId, member, executor, result) {
+    const board = this.current(root, boardId)
+    if (!board) return
+    const live = board.members.find(item => item.id === member.id)
+    if (!live || live.state === 'killed' || live.state === 'paused') return
+    if (result === null || result === undefined || result.ok === false) {
+      this.failCliRun(root, boardId, member, executor, result ?? new Error('the executor returned no result'), 'run')
+      return
+    }
+    const text = typeof result === 'string' ? result : (result.finalText ?? result.text ?? '')
+    let delta
+    try {
+      const contract = parseCliResult(text, { role: live.role, board, member: live })
+      if (contract.type === 'report') {
+        delta = report(board, live, contract.evidence, contract.brief, {
+          ...(contract.changes !== undefined && { changes: contract.changes }),
+          ...(contract.checks !== undefined && { checks: contract.checks }),
+          ...(contract.notRun !== undefined && { notRun: contract.notRun }),
+        })
+      } else {
+        delta = review(board, live, {
+          worker: contract.worker, report: contract.report, verdict: contract.verdict,
+          evidence: contract.evidence, verification: contract.verification, residualRisk: contract.residualRisk,
+        })
+      }
+    } catch (error) {
+      // Parse/schema failures and board consistency gates never write a report or review.
+      this.failCliRun(root, boardId, member, executor, error, 'result')
+      return
+    }
+    delta.update = [...(delta.update ?? []), { id: live.id, state: 'waiting', fault: '', started: true }]
+    await this.publish(root, boardId, delta)
+  }
+
+  /** Park a CLI member after a failed/invalid run: system notice + paused, never a forged report. */
+  failCliRun(root, boardId, member, executor, error, phase) {
+    const board = this.current(root, boardId)
+    const live = board?.members.find(item => item.id === member.id)
+    if (!live || live.state === 'killed' || live.state === 'paused') return
+    const label = `CLI ${executor} (mock)`
+    let detail
+    if (phase === 'result') {
+      detail = `produced no valid result JSON (${faultText(error)}). The member is paused; no report or review was created.`
+    } else if (error && typeof error === 'object' && error.ok === false) {
+      const parts = []
+      if (error.timedOut) parts.push('timed out')
+      if (error.exitCode !== undefined && error.exitCode !== null) parts.push('exit code ' + error.exitCode)
+      const stderr = String(error.stderr ?? '').trim().replace(/\s+/g, ' ')
+      detail = `failed${parts.length ? ' (' + parts.join(', ') + ')' : ''}${stderr ? ': ' + stderr : ''}. The member is paused; no report or review was created.`
+    } else {
+      detail = `failed: ${faultText(error)}. The member is paused; no report or review was created.`
+    }
+    this.pause(root, boardId, live, `${label} ${detail}`.slice(0, 400))
   }
 
   pause(root, id, member, reason) {
@@ -866,6 +1070,8 @@ export class SwarmRuntime {
     const board = root && this.board(root)
     const member = board?.members.find(m => m.id === info.id)
     if (board?.phase !== 'active' || !member || member.state === 'killed') return
+    // CLI members have no DSH child session: a foreign native start edge must not drive them.
+    if (declaresCliExecutor(member.route)) return
     this.epochs.set(info.id, { runId: info.runId, root })
     this.change(root, board.id, { update: [{ id: member.id, state: 'working', fault: '' }] })
   }
@@ -881,6 +1087,8 @@ export class SwarmRuntime {
     if (board?.phase !== 'active') return
     const m = board.members.find(m => m.id === info.id)
     const epoch = this.epochs.get(info.id)
+    // CLI members settle through their own run handle, never through subagent/end.
+    if (m && declaresCliExecutor(m.route)) return
     // A duplicated end edge for a run already settled must not spend another retry.
     if (m && info.runId !== undefined && this.settledRuns.get(info.id) === info.runId) return
     if (m && m.state !== 'killed' && (!epoch?.runId || epoch.runId === info.runId)) {
@@ -971,6 +1179,7 @@ export class SwarmRuntime {
     }
     const board = this.board(agent)
     if (board?.phase !== 'active') return
+    if (agent.session.header.origin !== 'subagent') this.recoverCliAfterRestart(agent, board)
     this.resumeAfterRestart(agent, board)
     // 重启前就空转的一轮在重启后也要能自己收尾。
     this.armEmptyRound(agent, this.board(agent))
@@ -987,6 +1196,7 @@ export class SwarmRuntime {
   resumeAfterRestart(root, board) {
     if (board?.phase !== 'active') return
     for (const m of board.members) {
+      if (declaresCliExecutor(m.route)) continue
       if (!hasChildSession(m) || m.state === 'killed' || m.role === 'monitor') continue
       if (this.ctx.agents.get(m.id)?.status === 'running') continue
       const restartAborted = m.state === 'paused' && m.fault === 'aborted'
@@ -1013,6 +1223,29 @@ export class SwarmRuntime {
         ...(posts.length > 0 && { posts }),
       })
     }
+  }
+
+  /**
+   * A CLI run lives only in memory; a Host restart loses it. A member that was working
+   * (or waiting with an unconsumed outbox that would otherwise auto-start) is parked with
+   * a clear fault instead of being retried or interrupted as a native child. A fresh
+   * post/brief wakes it for a new one-shot run.
+   */
+  recoverCliAfterRestart(root, board) {
+    if (board?.phase !== 'active') return
+    const update = []
+    const posts = []
+    for (const member of board.members) {
+      if (!declaresCliExecutor(member.route)) continue
+      if (member.state === 'killed' || member.state === 'paused') continue
+      if (this.cliRuns.has(member.id)) continue
+      const abandoned = member.state === 'working'
+        || (member.state === 'waiting' && this.pending(board, member).length > 0)
+      if (!abandoned) continue
+      update.push({ id: member.id, state: 'paused', fault: CLI_RESTART_FAULT })
+      posts.push(note('system', [LEAD], 'notice', `@${member.name} paused: ${CLI_RESTART_FAULT}`))
+    }
+    if (update.length) this.change(root, board.id, { update, posts })
   }
 
   recordCheckout(agent, root, board, member) {
@@ -1079,6 +1312,14 @@ export class SwarmRuntime {
     this.interrupts.delete(member.id)
     this.settledRuns.delete(member.id)
     this.userCancels.delete(member.id)
+    // A CLI run is an in-process (mock) handle, not a DSH child session: abort it here
+    // and never send a native interrupt for a CLI member.
+    const cliRun = this.cliRuns.get(member.id)
+    if (cliRun) {
+      this.cliRuns.delete(member.id)
+      cliRun.controller.abort()
+    }
+    if (declaresCliExecutor(member.route)) return
     // narrator 也有真实子会话：收队/换轮时随轮一起取消。
     if (hasChildSession(member)) this.ctx.subagents.interrupt(member.id, { kind: 'ancestor', agent: root })
   }
@@ -1091,6 +1332,15 @@ export class SwarmRuntime {
     // 这时不能“先写新指派再解释”：保留原指派，让用户显式换到允许的模型后再退。
     for (const replacement of delta.add ?? []) {
       const route = replacement.route ?? root.model.current()
+      if (declaresCliExecutor(route)) {
+        // A retiring CLI verifier hands its {executor} route to the replacement: CLI routes
+        // are not DSH-authorized selections, so preflight them as CLI executors instead.
+        try { assertCliRouteShape(route); assertCliAvailable(route.executor) }
+        catch (cause) {
+          throw new Error(`Refusing to retire @${m.name}: the replacement verifier would inherit an unusable CLI route (${faultText(cause)}).`, { cause })
+        }
+        continue
+      }
       try {
         assertRouteAllowed(route, this.policy().blockedModels ?? [])
       } catch (cause) {
@@ -1190,6 +1440,12 @@ export class SwarmRuntime {
     this.userCancels.delete(root?.session?.id)
     this.userCancels.delete(root?.session?.header?.id)
     this.scheduler.detach(root)
+    for (const [id, run] of this.cliRuns) {
+      if (run.root === root) {
+        this.cliRuns.delete(id)
+        run.controller.abort()
+      }
+    }
     for (const [id, epoch] of this.epochs) if (epoch.root === root) this.epochs.delete(id)
     const board = this.board(root)
     if (board) this.forgetUserCancels(root, board)
@@ -1203,6 +1459,8 @@ export class SwarmRuntime {
   async dispose() {
     this.closed = true
     this.lifetime.abort()
+    for (const run of this.cliRuns.values()) run.controller.abort()
+    this.cliRuns.clear()
     this.roundNotes.clear()
     this.userCancels.clear()
     for (const timer of this.timers.values()) clearTimeout(timer)

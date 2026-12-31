@@ -1,6 +1,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { LEAD, boardText, byName, finish, message, note, plan, report, review, revise } from './board.js'
 import { waitWithSignal } from './abort.js'
+import { assertCliAvailable, isCliRoute, normalizeMemberRoute } from './cli-mock.js'
 import { repositoryOf, resolveSeamRepo, rewritesSince, verifySeamCommit } from './seam.js'
 
 const string = (description, required = false) => ({ type: 'string', description, ...(required && { required }) })
@@ -16,11 +17,18 @@ function workingDirectoryOf(scope, root) {
   return process.cwd()
 }
 
-const route = { type: 'object',
-  description: 'Optional DSH provider/model for this worker. It must be one of the routes DSH authorizes for child agents (DSH Settings → 允许 Agent 为子智能体选择模型); call list_subagent_models to list them. Omit to use the configured child default or inherit the coordinator.',
+const dshRoute = { type: 'object',
+  description: 'Optional DSH provider/model for this member. It must be one of the routes DSH authorizes for child agents (DSH Settings → 允许 Agent 为子智能体选择模型); call list_subagent_models to list them. Omit to use the configured child default or inherit the coordinator.',
   additionalProperties: false, properties: {
   provider: string('DSH provider id.', true), model: string('Exact model id.', true),
   reasoningEffort: string('Optional effort supported by the selected model.'),
+} }
+const route = { type: 'object',
+  description: 'Optional route for this worker: either a DSH provider/model route (provider + model, optional reasoningEffort; must be one of the routes DSH authorizes for child agents), or a CLI executor route { "executor": "codex" | "agy" } (mock executor in this build). A CLI route cannot be combined with provider/model/reasoningEffort and does not support isolated worktrees. Omit to use the configured child default or inherit the coordinator.',
+  additionalProperties: false, properties: {
+  executor: { type: 'string', enum: ['dsh', 'codex', 'agy'], description: 'CLI executor for this member (mock mode in this build). "dsh" is accepted as the explicit legacy DSH marker and stripped. codex/agy must be used alone: do not pass provider/model/reasoningEffort with them.' },
+  provider: string('DSH provider id (DSH routes only).'), model: string('Exact model id (DSH routes only).'),
+  reasoningEffort: string('Optional effort supported by the selected model (DSH routes only).'),
 } }
 const output = { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] }
 // narrator（解读助理）只能看板：读工具给它，一切写工具都不可见；guard 再拦一层。
@@ -102,6 +110,16 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
         description: 'Who verifies. auto (default) and separate assign one independent verifier per group of up to four workers; self lets the coordinator review reports directly without spawning a verifier.' },
       no_repo_reason: string('Required when the session working directory is not a git repository: why this round needs no version control. Recorded on the board as a system notice, and reused by swarm_finish when its no_repo_reason is omitted.'),
     }, async (args, { root, board }, signal) => {
+      // Normalize explicit routes first: CLI routes become exactly { executor } and an
+      // explicit-DSH marker is stripped before the batch is validated or planned.
+      const plannedWorkers = args.workers.map(worker => worker.route !== undefined
+        ? { ...worker, route: normalizeMemberRoute(worker.route) } : worker)
+      const explicitVerifierRoute = args.verifier_route !== undefined ? normalizeMemberRoute(args.verifier_route) : undefined
+      // CLI members and isolated worktrees are mutually exclusive; reject the whole batch
+      // before the worktree-tool check or any board write / activation.
+      if (plannedWorkers.some(worker => worker.isolated && isCliRoute(worker.route))) {
+        throw new Error('CLI members do not support isolated worktrees. Use a shared workspace with owns, or use the dsh executor.')
+      }
       // PTC root 的直接目录只有程序入口，get() 看不到真实工具；getRegistration() 绕过
       // root 选择，能在 PTC 下确认 enter_worktree 确实可用（get() 作为原生 root 的兜底）。
       const worktreeTool = ctx.tools.getRegistration?.('enter_worktree', root)
@@ -132,28 +150,39 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
       // verifier_route 或 worker.route 永远优先；它们和显式路由一样是显式来源，必须
       // 先过同一道授权 + catalog/call-config 预检，再写入计划。
       const policy = rt.policy?.() ?? {}
-      const configuredVerifierRoute = policy.verifierRoute
-      const configuredAuditorRoute = policy.auditorRoute
+      const configuredVerifierRoute = policy.verifierRoute ? normalizeMemberRoute(policy.verifierRoute) : undefined
+      const configuredAuditorRoute = policy.auditorRoute ? normalizeMemberRoute(policy.auditorRoute) : undefined
       const separate = String(args.verify ?? 'auto') !== 'self'
-      const createsVerifier = separate && args.workers.some(worker => worker.role !== 'auditor')
-      const verifierRoute = args.verifier_route || configuredVerifierRoute
+      const createsVerifier = separate && plannedWorkers.some(worker => worker.role !== 'auditor')
+      const verifierRoute = explicitVerifierRoute || configuredVerifierRoute
       const routes = [
-        args.verifier_route,
-        ...args.workers.map(w => w.route),
-        ...(createsVerifier && !args.verifier_route && configuredVerifierRoute ? [configuredVerifierRoute] : []),
-        ...(configuredAuditorRoute && args.workers.some(w => w.role === 'auditor' && !w.route) ? [configuredAuditorRoute] : []),
+        explicitVerifierRoute,
+        ...plannedWorkers.map(w => w.route),
+        ...(createsVerifier && !explicitVerifierRoute && configuredVerifierRoute ? [configuredVerifierRoute] : []),
+        ...(configuredAuditorRoute && plannedWorkers.some(w => w.role === 'auditor' && !w.route) ? [configuredAuditorRoute] : []),
       ].filter(Boolean)
-      const unique = new Map(routes.map(r => [JSON.stringify([r.provider, r.model, r.reasoningEffort]), r]))
-      await Promise.all([...unique.values()].map(r => rt.validateRoute(root, r, signal)))
+      const unique = new Map(routes.map(r => [isCliRoute(r)
+        ? JSON.stringify(['cli', r.executor])
+        : JSON.stringify([r.provider, r.model, r.reasoningEffort]), r]))
+      // CLI routes skip DSH validateRoute (allowedRoutes/call-config); the mock executor is
+      // always available, so only the known-executor availability check runs.
+      await Promise.all([...unique.values()].map(r => isCliRoute(r)
+        ? Promise.resolve().then(() => { assertCliAvailable(r.executor) })
+        : rt.validateRoute(root, r, signal)))
       const needsDefault = (createsVerifier && !verifierRoute)
-        || args.workers.some(worker => !worker.route && !(worker.role === 'auditor' && configuredAuditorRoute))
+        || plannedWorkers.some(worker => !worker.route && !(worker.role === 'auditor' && configuredAuditorRoute))
       const defaultSelection = needsDefault ? await rt.resolveDefaultRoute(root, signal) : { origin: 'inherited' }
       signal.throwIfAborted()
       const current = rt.current(root, board.id)
       if (!current) throw new Error('The Whale Pod changed while preparing the assignments.')
       // Default-route preflight is another await: close the explicit-route authorization window.
-      for (const route of unique.values()) rt.assertRouteAuthorized(root, route)
-      const delta = plan(current, args, defaultSelection.route, defaultSelection.origin,
+      for (const route of unique.values()) {
+        if (isCliRoute(route)) assertCliAvailable(route.executor)
+        else rt.assertRouteAuthorized(root, route)
+      }
+      const plannedArgs = { ...args, workers: plannedWorkers,
+        ...(explicitVerifierRoute !== undefined ? { verifier_route: explicitVerifierRoute } : {}) }
+      const delta = plan(current, plannedArgs, defaultSelection.route, defaultSelection.origin,
         { verifierRoute: configuredVerifierRoute, auditorRoute: configuredAuditorRoute })
       // 校验通过的 no_repo_reason 真正落板：追加在 plan() 的 posts 末尾，不改变
       // brief 的编号与结构（plan() 已算好每条 brief 的帖号），收队时可复用。
@@ -226,7 +255,7 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
       } }, description: 'For revise: replace the executable acceptance checks. The verifier is told the previous commands are void. Omit to keep the current checks.' },
       void_reports: { type: 'boolean',
         description: 'For remove: retire even though this worker still has an unreviewed report. The report is voided explicitly and recorded on the board — review it first when you can.' },
-      route },
+      route: dshRoute },
     async (args, { root, board }, signal) => {
       if (args.action === 'revise') {
         await rt.publish(root, board.id, revise(board, LEAD, byName(board, args.member), args.brief, undefined,
@@ -405,8 +434,19 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
 }
 
 export async function switchModel(rt, root, board, name, route, signal, human) {
-  if (!route?.provider || !route.model) throw new Error('Supply the DSH provider and model ids.')
   const target = byName(board, name)
+  if (isCliRoute(target.route)) {
+    throw new Error('CLI members cannot switch models. Their model is chosen by the local CLI configuration.')
+  }
+  if (route?.executor !== undefined && route.executor !== null && route.executor !== '' && route.executor !== 'dsh') {
+    throw new Error('Switching a member to a CLI executor is not supported. Assign a new worker with the CLI route instead.')
+  }
+  if (!route?.provider || !route.model) throw new Error('Supply the DSH provider and model ids.')
+  // An explicit DSH executor marker is the legacy route: never persist executor='dsh' on members.
+  if (route.executor === 'dsh') {
+    route = { provider: route.provider, model: route.model,
+      ...(route.reasoningEffort && { reasoningEffort: route.reasoningEffort }) }
+  }
   const lifetime = AbortSignal.any([signal, rt.lifetime.signal])
   let failure = null
   try {
