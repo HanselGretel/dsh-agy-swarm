@@ -2,6 +2,16 @@
 
 > 关系图节点自 0.5.2 起为圆形；本文件 0.5.2 之前的条目只记录当时的实现，不代表现状。
 
+## 1.1.0 · 2026-12-31 · 正式版
+
+**新增 CLI 执行方式的 Mock 预览：设置页可为 worker / verifier / auditor 选择 `Codex CLI（Mock）` / `agy CLI（Mock）`，由进程内确定性 Mock 经真实讨论板门禁写入模拟报告 / 验收；不启动真实 CLI，真实 CLI 接入与 E2E 未完成。**
+
+- **设置页执行方式**：角色默认路由（verifier / auditor）、团队规则与成员路由新增执行方式选择（普通模型（DSH）/ Codex CLI（Mock）/ agy CLI（Mock））；选 CLI 时隐藏并清空 provider / model / reasoningEffort，只保存 `{ executor }`，切回 DSH 恢复；narrator 不提供 CLI 选项且校验拒绝；规则团队默认、规则 worker、WorkerCard / MemberCard 显示 `CLI: codex` / `CLI: agy`；旧宿主无 `options.executors` 时内置 Mock 回退；中英文案与校验消息成对；Mock 提示明确“仅模拟 CLI 调用，不会真实启动 Codex / agy”。
+- **executor 契约**：配置 / 板 / Remote 的 CLI 路由 `{ executor: 'codex' | 'agy' }`；规则 worker 规范为扁平 `executor`（兼容输入 `route.executor` 并归一为扁平）；CLI 路由禁止混入 `provider` / `model` / `reasoningEffort`；未知 executor、大小写变体、narrator CLI 拒绝；缺省 / `null` / 空串 / `'dsh'` 归一为 DSH 且不写 `executor`，旧 DSH 路由输出字节不变；`resolveAutoAssignment`、`plan()`、`retire()` 透传 CLI 路由并标 `routeOrigin: 'explicit'`；`blockedModels` 不作用于 CLI；`options.executors` 返回 `codex` / `agy`（`available: true`、`mock: true`，标签 `Codex CLI（Mock）` / `agy CLI（Mock）`）；`saveConfig` 持久化 CLI 路由并拒绝非法值。
+- **Mock 运行时与工具校验**：新增 `src/cli-mock.js`，进程内确定性 Mock（不 spawn、不联网、不登录、不读写工作区），`createCliMock().invoke(request, signal)` 返回带 `mock: true` 的结果对象，测试 / 预览可用 `WHALE_CLI_MOCK_RESULT`（success / fail / timeout / throw / invalid-json / schema-error / empty）与 `WHALE_CLI_MOCK_DELAY_MS`；worker / auditor 输出带 `[mock-cli][codex|agy]` 标识的 report，verifier 针对当前 pending 报告输出 pass review（`checks` 全 `not_run`，evidence / changes / notRun 明写模拟、未执行真实命令与未改文件）；`parseCliResult` 严格校验 schema 与板面一致性、拒绝歧义和 `post` 类型；runtime 的 CLI 分支（`route.executor`）使用成员状态 `waiting → working → waiting`，成功经真实 `board.report()` / `review()` 写板并沿用 deliver 唤醒，失败 / 超时 / 坏输出 / 旧 brief 暂停并写 `@system` notice、不伪造报告；取消 / stop / remove / close / dispose 中止并忽略迟到结果；重启后 CLI `working` 成员暂停不重试；拒绝对 CLI 成员私信 / 换模 / `isolated` / narrator；`proposalText` 显示 `CLI: codex (mock)` / `CLI: agy (mock)`；DSH 缺省路径不变。`swarm_assign` 接受并归一 CLI worker / verifier 路由、跳过 DSH 路由预检、混用 / 未知 / `isolated` 在写板前拒绝；`swarm_manage model` 拒绝 CLI 成员与切成 CLI；`index.js` Config schema 仅增加可选 `executor` 字段。
+- **测试**：新增 `test/cli-config.test.mjs`、`test/cli-ui.test.mjs`、`test/cli-mock.test.mjs`、`test/runtime-cli.test.js`、`test/tools-cli.test.js`；合并线 `af69b7e` 实跑 `npm test` 637 tests / 608 pass / 0 fail / 29 skipped（既有真实 Edge opt-in 门控）、`npm run check` exit 0、`guard-shortcuts --base v1.0.3` GUARD PASS、定向 CLI 45/45 pass、验收者 8 文件 200/200 pass、仓库外真实模块合并冒烟 34/34 pass。README、TESTING、两份 CLI 文档同步；`package.json` / `package-lock.json` 升到 1.1.0。
+- **边界（未实现）**：真实 `codex` / `agy` 子进程调用、真实登录 / 认证、权限三档设置与参数映射、外部 one-shot provider 注册、超时杀进程树 / Windows wrapper / agy exit0 部分输出、多轮 / 续聊 / 流式 / 会话恢复、真实宿主 apply / 真实 DSH 与 Edge 页面挂载均未实现或未验证；真实 CLI E2E（T-E2E-01…12）全部 blocked；本轮为 Mock 预览，不是真实 CLI 集成完成。
+
 ## 1.0.3 · 2026-12-30 · 正式版
 
 **修复本轮代码评审确认的运行时、工具守卫、板与配置及客户端问题；空板协调者可在派工前用只读工具了解任务以写准简报。**

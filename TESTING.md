@@ -128,6 +128,22 @@ npm test
 
 2026-12-10 R7 在独立 worktree（不复制原 `node_modules`）、Node `v24.22.3` / npm `11.17.0` 实测：`npm ci --ignore-scripts` 新增 24 包，随后 `npm test` 为 `tests 150 / pass 136 / fail 0 / skipped 14`；其中 150 包含新增 3 项 R7 基础设施检查，14 项均为未开启环境变量的真实 Edge 场景。后续合入其他功能测试后总数会增加，应记录当次真实输出。
 
+### CLI Mock 模式（v1.1.0，Mock 预览）
+
+1.1.0 的 CLI 模式是进程内确定性 Mock：不启动真实 `codex` / `agy`、不联网、不登录、不读写工作区。设置页可为 worker / verifier / auditor 选择 `Codex CLI（Mock）` / `agy CLI（Mock）`，派工后写入带 `[mock-cli]` 标识的模拟报告 / 验收（`checks` 全为 `not_run`，verifier 的 Mock pass 仅基于板面记录），并走真实板门禁；协调者与解读助理仍只走 DSH。真实 CLI 适配器、权限三档、登录 / 超时 / 进程树与真实 E2E 尚未实现，不能把 Mock 结果当作真实 CLI 验收。
+
+- 全量：`npm test`（合并线 `af69b7e` 实跑 `tests 637 / pass 608 / fail 0 / skipped 29`；29 个 skipped 为既有真实 Edge opt-in 门控，未设置 `SWARM_PREVIEW_BROWSER_TEST=1`，不是失败）。
+- 定向 CLI 测试：
+
+```sh
+node --loader ./tools/test-loader.mjs --test test/cli-config.test.mjs test/cli-ui.test.mjs test/cli-mock.test.mjs test/runtime-cli.test.js test/tools-cli.test.js
+```
+
+  实跑 `tests 45 / pass 45 / fail 0 / skipped 0`。
+
+- Mock 结果模式（测试 / 手工预览）：`WHALE_CLI_MOCK_RESULT=success|fail|timeout|throw|invalid-json|schema-error|empty`（缺省 `success`），`WHALE_CLI_MOCK_DELAY_MS=<ms>` 模拟延迟；非法值抛配置错误；输出带 `[mock-cli][codex|agy]` 标识，Mock report 的 `checks` 全 `result: 'not_run'`。
+- 真实 CLI E2E（T-E2E-01…12）**未运行 / blocked**：真实适配器未实现、`agy` 未安装 / 不在 PATH、`codex` 登录态未验证；真实 codex / agy 需在用户登录后由人工按 [CLI 模式测试方案 §6](./docs/CLI-MODE-TEST-PLAN.zh.md#6-手工-e2e-操作剧本与证据记录) 执行。`test/runtime-cli.test.js` 仍带分支阶段的 test-only projection shim（合并线 board 已原生支持 executor，该 shim 冗余但无害），列为后续清理项，详见测试方案 §1.1.3 / §10。
+
 ### 干净副本与可移植 runtime 解析
 
 完整源码 ZIP 可直接解压到新目录后安装锁定的开发依赖。Git 检出也可用以下命令建立独立工作树，目标目录须尚未存在。

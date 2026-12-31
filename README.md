@@ -64,9 +64,9 @@ dsh plugin --profile <profile> add @tigaly/dsh-whale-pod@latest
 - **规模与安全**：`maxWorkersPerRound` 1–32（默认 8，超限整批拒绝，不会先建半支队伍）；`blockedModels` 黑名单一行一条 `provider/model`，按第一个 `/` 分隔、大小写敏感精确匹配，最多 64 条，命中时拒绝保存该规则、也拒绝此后的唤醒与换模。
 - **匹配规则**：关键词为大小写不敏感的字面量子串，`任一 / 全部` 决定单条规则怎样命中，多条命中按顺序合并成员，重名角色自动加 `-2` 后缀。
 
-### CLI 模式（规划中，尚未实现）
+### CLI 模式（Mock 预览，实验性）
 
-> **Proposed**：除现有 DSH 模型路由外，计划让 worker / verifier / auditor 额外支持以本机 `codex` / `agy` CLI 作为执行方式（executor），协调者与解读助理仍走 DSH；CLI 权限由插件设置控制，默认可写当前工作区，危险的全权限需显式开启；MVP 只做 one-shot，通过结构化 JSON 把结果交回讨论板。**当前版本 1.0.3 不包含此功能，也尚未完成真实 CLI 端到端验证。** 设计、待决定问题与贡献方式见[CLI 模式接入方案（RFC）](docs/CLI-MODE-PLAN.zh.md)，验收依据见[CLI 模式测试方案](docs/CLI-MODE-TEST-PLAN.zh.md)。
+> **Mock 预览（1.1.0，实验性）**：设置页现在可以为 **worker / verifier / auditor** 选择执行方式 `Codex CLI（Mock）` 或 `agy CLI（Mock）`（协调者与解读助理仍只走 DSH）。当前是**确定性 Mock**：不启动真实 `codex` / `agy` 进程、不联网、不登录、不读取或修改工作区；派工后会在讨论板写入带 `[mock-cli]` 标识的模拟报告 / 验收（`checks` 全为 `not_run`，verifier 的 Mock pass 仅基于板面记录），并走真实的报告 / 验收门禁与收队流程。**真实 CLI 尚未接入**，真实端到端尚未验证；真实权限（只读 / 可写 / 全权限）、登录 / 认证、超时取消与多轮会话仍在后续计划中。可用于预览与验证“执行方式”配置与协议链路，**不能当作真实实现或验收证据**。设计与后续计划见[CLI 模式接入方案（RFC）](docs/CLI-MODE-PLAN.zh.md)，验收依据、当前自动化覆盖与后续补测清单见[CLI 模式测试方案](docs/CLI-MODE-TEST-PLAN.zh.md)。
 
 ![设置页](docs/images/settings.png)
 
@@ -165,7 +165,7 @@ dsh --profile <profile> --dump-config   # 应只有一条：id: agy-swarm / name
 
 - [交接与发布 SOP](https://github.com/tigaly/dsh-agy-swarm/blob/master/docs/HANDOFF.zh.md)：发布位、安装/回滚、迁移与已知坑
 - [架构设计](https://github.com/tigaly/dsh-agy-swarm/blob/master/docs/ARCHITECTURE.zh.md)：Host/Client 分层、投影与 Remote 契约
-- [CLI 模式接入方案（RFC，规划中）](docs/CLI-MODE-PLAN.zh.md) · [CLI 模式测试方案（规划中）](docs/CLI-MODE-TEST-PLAN.zh.md)
+- [CLI 模式接入方案（RFC，Mock 预览已实现，真实 CLI 待接入）](docs/CLI-MODE-PLAN.zh.md) · [CLI 模式测试方案（当前覆盖与后续补测清单）](docs/CLI-MODE-TEST-PLAN.zh.md)
 - [异机验收](TESTING.md) · [组队预演](https://github.com/tigaly/dsh-agy-swarm/blob/master/docs/simulate.md) · [PR 验收单导出](https://github.com/tigaly/dsh-agy-swarm/blob/master/docs/ACCEPTANCE.zh.md)
 - [推荐功能 TODO](docs/功能TODO.md)
 - [变更记录](CHANGELOG.md)：0.7.x 起逐版本记录；更早版本的细节在 git 历史里

@@ -1,24 +1,25 @@
 # 鲸群 CLI 模式接入方案（RFC / Roadmap）
 
-> **状态：Proposed（规划中，尚未实现）**
+> **状态：Mock 垂直切片已实现（v1.1.0，合并线 `af69b7e`）；真实 CLI 调用 / 登录 / E2E 未实现**
 >
 > 日期：2026-12-31
 >
-> 适用版本：`@tigaly/dsh-whale-pod` 当前正式版 **1.0.3**（规划基线 `4a45c68`，当前文档版 1.0.3 不含本功能）
+> 适用版本：`@tigaly/dsh-whale-pod` **1.1.0**（Mock 预览；代码基线 `af69b7e`，本轮文档与版本号随 1.1.0 更新，尚未发布 / 安装）
 >
-> 目标宿主：DeepSeek Harness（DSH）0.4.x（CLI 执行器依赖 0.4.x 的外部子代理扩展点）；0.3.x 的降级边界见 §4.3
+> 目标宿主：DeepSeek Harness（DSH）0.4.x（真实 CLI 执行器依赖 0.4.x 的外部子代理扩展点）；0.3.x 的降级边界见 §4.3
 >
 > 读者：想为本功能提交 PR 的贡献者、评审者、以及希望在本机试用 CLI 执行方式的用户
 >
 > 配套文档：[CLI 模式测试方案](./CLI-MODE-TEST-PLAN.zh.md) · [架构设计](./ARCHITECTURE.zh.md) · [README](../README.md)
 
-> **先读这一段。** 本文是功能规划与贡献路线图，**不代表 CLI 模式已经实现或可用**。截至本文定稿，仓库 1.0.3 没有任何 CLI 执行器代码，也没有真实 CLI 端到端验证记录。早期调查（讨论板 #5/#6/#13）记录本机当时没有 `codex` / `agy`；编写本文档时本机 PATH 上已可见 `codex`（`codex-cli 0.180.0`，`D:\tools\npm-global\codex.cmd`，仅做过 `--version` 与 `exec --help` 只读查看），`agy` 仍不在 PATH，二者均未做登录态与真实调用验证。所有未验证项都显式标注，不要把规划文字当作验收证据。
+> **先读这一段。** 截至 v1.1.0，仓库已经合并 **CLI Mock 垂直切片**：设置页可为 worker / verifier / auditor 选择 `Codex CLI（Mock）` / `agy CLI（Mock）` 执行方式，派工后由**进程内确定性 Mock** 生成带 `[mock-cli]` 标识的报告 / 验收并走真实讨论板门禁；**不启动真实 `codex` / `agy` 子进程、不联网、不登录、不读取或修改工作区**。真实 CLI 适配器（runner、Codex / agy adapter、外部 one-shot provider、权限映射、登录 / 认证、多轮 / 续聊、Windows 进程树）**尚未实现**，真实 CLI 端到端验证（T-E2E-01…12）**未执行**：本机 PATH 上可见 `codex-cli 0.180.0`（仅 `--version` / `exec --help` 只读查看），`agy` 仍不在 PATH，二者登录态未验证。本文保留原 RFC 规划内容（§2–§6 为真实 CLI 的目标设计），当前实现范围、与设计的差异与验收证据见 §1.1；不要把 Mock 结果当作真实 CLI 验收证据。
 
 ---
 
 ## 目录
 
 1. [摘要](#1-摘要)
+  - [1.1 当前进度与实现状态](#11-当前进度与实现状态)
 2. [背景与问题](#2-背景与问题)
 3. [已确认决策与 MVP 范围](#3-已确认决策与-mvp-范围)
 4. [目标架构与契约](#4-目标架构与契约)
@@ -37,6 +38,44 @@
 - **权限**：插件设置提供 CLI 权限选项，**默认可写当前工作区（workspace-write）**；只读（read-only）可用；危险全权限（danger-full-access）必须由用户显式开启，插件不会自动升级权限，也不会自动重试提权。
 - **运行形态**：MVP 只做 one-shot。同一个成员可以被多次唤醒（例如 verifier 退回修改），但每次唤醒都是一次**全新的 CLI 调用**，由插件重放必要上下文；不支持 CLI 会话续聊、私信 CLI 成员、给 CLI 成员换模、`isolated` worktree、宿主重启后冷恢复。
 - **登录与凭据**：CLI 的安装、登录、模型选择、原生配置由用户在本机自行完成；插件不读写、不保存、不转发任何 CLI 凭据，也不把宿主 LLM 的 API key 注入子进程。
+
+## 1.1 当前进度与实现状态
+
+> 本节是 v1.1.0（合并线 `af69b7e`）的事实记录。§2–§6 仍是真实 CLI 的目标设计；凡与本节不一致处，以本节与代码为准。
+
+### 1.1.1 已实现并合并到 master 的范围
+
+代码已合并到 master `af69b7e`（合并提交 `62f1dc4` / `3213352` / `af69b7e`，前置实现提交 `2e6f886` 配置 / 板 / options、`90feca1` 设置 UI、`074e5c1` Mock 运行时与工具校验）。本轮交付是 **Mock 预览**，不是真实 CLI 调用。
+
+| 层 | 提交 | 已实现内容 |
+| --- | --- | --- |
+| 配置 / 板 / Remote | `2e6f886` | `src/config.js`：规则 worker 支持扁平 `executor: 'codex' \| 'agy'`（兼容输入 `route.executor` 并归一为扁平），角色默认路由 `verifierRoute` / `auditorRoute` 接受 CLI，`narratorRoute` 拒绝 CLI；缺省 / `null` / 空串 / `'dsh'` 归一为 DSH 且不写 `executor`；CLI 路由与 `provider/model/reasoningEffort` 混用、未知 executor 一律拒绝；`resolveAutoAssignment` 候选、`plan()`、`retire()` 透传 CLI 路由并标 `routeOrigin: 'explicit'`；`blockedModels` 不拦 CLI。`src/board.js`：路由 schema 可选 `executor: 'dsh' \| 'codex' \| 'agy'`，显式 `dsh` 规范化时移除，CLI 混用字段 / 未知值在 schema 层拒绝，板面显示 `CLI: codex` / `CLI: agy`。`src/remote.js`：`options()` 返回 `executors: [{ id:'codex', label:'Codex CLI（Mock）', available:true, mock:true }, { id:'agy', label:'agy CLI（Mock）', available:true, mock:true }]`（每次返回新数组；无 `dsh` 项，UI 自行提供「普通模型（DSH）」选项）；`saveConfig` 经 `normalizeConfig` 持久化 CLI 路由并拒绝非法值。 |
+| 设置页 UI | `90feca1` | `lib/client.js`：角色默认路由（verifier / auditor）与团队规则 / 成员路由增加「执行方式」选择：普通模型（DSH）/ Codex CLI（Mock）/ agy CLI（Mock）；narrator 不提供 CLI 选项且保存校验拒绝 CLI narrator；选择 CLI 后隐藏并清空 provider / model / reasoningEffort，只保存 `{ executor }`，切回 DSH 恢复原字段；规则团队默认、规则 worker、WorkerCard、MemberCard 显示 `CLI: codex` / `CLI: agy`；旧宿主 `options` 无 `executors` 时使用内置 Mock 回退；中英文案与校验消息成对；Mock 提示明确「仅模拟 CLI 调用，不会真实启动 Codex / agy」。 |
+| Mock 运行时与工具 | `074e5c1` | 新增 `src/cli-mock.js`：进程内确定性 Mock，不 `spawn`、不联网、不登录、不读工作区。`createCliMock().invoke(request, signal)` 返回 `{ ok, mock:true, executor, runId, exitCode, timedOut, stdout, stderr, finalText, durationMs }`（失败路径同样带 `mock` 标识）；测试 / 手工预览可用 `WHALE_CLI_MOCK_RESULT`（`success` \| `fail` \| `timeout` \| `throw` \| `invalid-json` \| `schema-error` \| `empty`）与 `WHALE_CLI_MOCK_DELAY_MS` 控制，也可通过 `options.cliMock` 注入替身。worker / auditor 的 Mock 输出 `type:'report'`，verifier 输出 `type:'review'`（针对其当前 pending 报告，`pass` 含一条 `inspect/confirmed`），均为带 JSON 围栏的最终文本并带 `[mock-cli][codex\|agy]` 标识；报告的 `checks` 全为 `not_run`，并明确写出未执行真实命令、未改工作区、未创建提交。`parseCliResult` 严格校验 schema（未知字段 / 缺必填 / 枚举 / 超长）与板面一致性（brief、worker、report、指定 verifier），多候选歧义拒绝；只接受 `report` / `review`，**不支持 `post` 类型**。`src/runtime.js`：`route.executor` 走后台 Mock 运行，写入 `cliRuns` 句柄表（不调用 `ctx.subagents` / 无 `childId`）；成员状态 `waiting → working → waiting`；成功的 report / review 只经真实 `board.report()` / `review()` 门写入并沿用 deliver 唤醒；失败 / 超时 / 抛错 / 坏 JSON / schema 错 / 旧 brief 一律 `paused` + `@system` notice，不伪造报告；取消 / stop / remove / close / dispose 中止 Mock 并忽略迟到结果；重启后 CLI `working` 成员置 `paused` 且不重试；对 CLI 成员私信、换模、`isolated: true`、narrator CLI 明确拒绝；`proposalText` 对 CLI 候选显示 `CLI: codex (mock)` / `CLI: agy (mock)`；无 executor 成员的 DSH `spawn` / `sendMessage` / `interrupt` 路径保持原样。`src/tools.js`：`swarm_assign` 接受并归一 worker `route.executor` 与 `verifier_route`，配置的 CLI `verifierRoute` / `auditorRoute` 生效；CLI 路由跳过 DSH `validateRoute` / `resolveCallConfig`，只做已知 executor 可用性检查（Mock 恒可用）；混用 / 未知 executor / `isolated: true` + CLI 在写板前整批拒绝；`swarm_manage model` 拒绝 CLI 成员及把成员切成 CLI。`index.js`：Config schema 仅给规则 worker 与角色路由增加可选 `executor` 字段。 |
+
+### 1.1.2 与原 RFC 设计的当前差异（后续需替换 / 补齐）
+
+- **执行接缝是进程内 Mock，不是外部 provider**：当前 runtime 通过 `options.cliMock`（缺省 `createCliMock()`）执行，未调用 `ctx.subagents.registerProvider()`，也未实现 `src/cli-runner.js`、`src/cli-codex.js`、`src/cli-agy.js`、`src/cli-provider.js`；`options.executors` 的 `available: true` 只表示 **Mock 可用**，不探测本机二进制或登录态。
+- **权限设置尚未落地**：`cliPermission` / `cliTimeoutMs` 不在 `index.js` Config schema 中，设置页也没有权限三档控件；runtime 只是把 `policy().cliPermission ?? 'workspace-write'` 放进 Mock 请求（Mock 不使用），没有真实权限参数映射或沙箱语义。§3.2 / §4.4 的三档权限仍是目标设计。
+- **不做真实预检**：CLI 路由不做 DSH 授权 / `resolveCallConfig`，也不探测真实 CLI 是否安装；派工只检查 executor 是已知的 `codex` / `agy` 且 Mock 可用。
+- **`post` 输出类型未实现**：`parseCliResult` 仅支持 `report` / `review`；§5.5 的 `post` 契约留待真实适配器阶段决定。
+- **Host / Client 判定未抽共享模块**：没有新增 `src/config-policy.js`；Host 侧路由判定在 `src/cli-mock.js` 与 `src/config.js`，Client 侧在 `lib/client.js` 内各自实现，两边由测试保证一致。后续接入真实 CLI 时建议抽出共享策略，避免漂移。
+- **尚未拆出真实 CLI 权限枚举、超时与并发上限**：`open questions`（§8.5）中的权限粒度、`cliTimeoutMs`、`cliMaxConcurrency`、额外参数、诊断文件等仍待决定。
+- **文档提交不改变发布 / 安装状态**：本轮同时把 `package.json` / `package-lock.json` 升到 1.1.0 并更新 README / TESTING / CHANGELOG / 两份 CLI 文档；这不等于已 `npm publish` 或已安装到任何 profile（发布由协调者 / 发布者在合并验收后执行）。
+
+### 1.1.3 已实现的验收证据（2026-12-31）
+
+| 检查 | 结果 | 说明 |
+| --- | --- | --- |
+| `npm test`（合并线 `af69b7e`，隔离工作树 `cli-docs-110` 实跑） | **637 tests / 608 pass / 0 fail / 29 skipped，exit 0** | 29 skipped 为既有真实 Edge opt-in 门控（未设置 `SWARM_PREVIEW_BROWSER_TEST=1`），不是失败 |
+| `npm run check`（同上） | exit 0 | `node --check` + `check-metadata` + `sync-wire` + `sync-avatar` 全部通过 |
+| `node tools/guard-shortcuts.mjs --base v1.0.3`（同上） | exit 0，`GUARD PASS` | 无断言削弱 / skip / 删除测试等捷径 |
+| 定向 5 个 CLI 测试文件（本轮实跑） | **45 tests / 45 pass / 0 fail / 0 skipped，exit 0** | `cli-config` / `cli-ui` / `cli-mock` / `runtime-cli` / `tools-cli` |
+| 定向 8 文件（验收者 @verifier-2 #29 在合并线实跑） | **200 tests / 200 pass / 0 fail / 0 skipped** | CLI 5 文件 + `config` / `board` / `client` 回归 |
+| 仓库外只读合并冒烟（`N:\pi-tmp\verifier-2\merge-smoke.mjs`，验收者 #29，本轮复核） | **34/34 PASS**，`smoke_failures=0` | 直接导入合并后真实模块、不使用 projection shim：CLI worker Mock report → DSH verifier review → finish、DSH worker → CLI verifier Mock review → finish、executor 投影往返保留、UI 形载荷经 `remote.saveConfig` / `normalizeConfig` → `resolveAutoAssignment` → `board.plan`、`options.executors`、`proposalText`、拒绝项与失败暂停不伪造 |
+| 真实 CLI E2E（T-E2E-01…12） | **未执行 / blocked** | 真实适配器未实现；`agy` 未安装；`codex` 登录态未验证；不得用 Mock 结果替代 |
+
+新增测试文件：`test/cli-config.test.mjs`、`test/cli-ui.test.mjs`、`test/cli-mock.test.mjs`、`test/runtime-cli.test.js`、`test/tools-cli.test.js`。其中 `test/runtime-cli.test.js` 在分支阶段内置 test-only projection shim（把 CLI 路由临时映射成占位 DSH 路由）；合并线 `src/board.js` 已原生支持 `executor`，该 shim 已冗余但无害，列为后续清理 / 保留评估项（测试方案 §10）。
 
 ---
 
@@ -92,6 +131,8 @@ CLI 模式要解决的是另一类需求：用户本机已经安装并登录了�
 
 ### 3.2 MVP 范围（in scope）
 
+> 注：本节是真实 CLI 接入的目标约定；v1.1.0 只实现其中的 Mock 预览子集（执行方式配置、结构化结果写板、失败暂停、拒绝路径、旧 DSH 兼容），权限三档、真实可用性预检、真实子进程与外部 provider 均未实现，差异见 §1.1.2。
+
 | 项 | MVP 约定 |
 | --- | --- |
 | 可配置角色 | `worker`、`auditor`（含审计员），以及独立验收者 `verifier` |
@@ -123,7 +164,7 @@ CLI 模式要解决的是另一类需求：用户本机已经安装并登录了�
 
 ## 4. 目标架构与契约
 
-> 本节区分：**用户已确认**（§3）、**架构建议**（以下契约以 “建议/提议” 表述，实现时由 P1 冻结）、**待安装后验证**（标记 TODO）。
+> 本节区分：**用户已确认**（§3）、**目标架构设计**（以下契约以 “建议/提议” 表述；v1.1.0 仅落地 Mock 接缝，差异见 §1.1.2）、**待安装后验证**（标记 TODO）。
 
 ### 4.1 总体架构
 
@@ -166,6 +207,8 @@ flowchart LR
 - **CLI 分支自管运行句柄**：外部运行不是 DSH 子会话，不套用 `childId` / `sendMessage` / `selectModel` / `interrupt` / 子会话事件。
 
 ### 4.2 路由与配置数据模型（P1 契约，建议）
+
+> v1.1.0 现状：§4.2 的路由字段、互斥、角色限制、规则透传、`blockedModels` 不拦 CLI、旧 DSH 字节兼容已在 Host / Client 实现并有测试（见 §1.1.1）；但未新增 `src/config-policy.js`，Host 与 Client 各自实现判定；`cliPermission` / `cliTimeoutMs` 仍未落地。
 
 **路由对象**统一为：
 
@@ -233,6 +276,8 @@ flowchart LR
 
 ### 4.3 执行器与 external one-shot provider 抽象（建议）
 
+> v1.1.0 状态：以下 1–4 层的真实实现均未落地；当前可替换接缝是 `src/cli-mock.js` 的 `createCliMock().invoke(request, signal)`，由 `SwarmRuntime` 的 `options.cliMock` 注入（缺省为确定性 Mock）。
+
 **模块分层**：
 
 1. **执行器解析**：`resolveExecutor(route, ctx)` → `dsh` 或某个 CLI adapter；未知执行器在配置/派工阶段已拒绝。
@@ -271,6 +316,8 @@ flowchart LR
 - 该扩展点是否在所有 0.4.x 小版本都可用、外部 provider 的完整能力位（capabilities）与错误码：**待 P2 对照宿主源码/类型核对**。
 
 ### 4.4 权限模型（建议映射，未验证处标 TODO）
+
+> v1.1.0 状态：三档权限设置（`cliPermission`）尚未进入 Config schema 与设置页；runtime 只把缺省值 `workspace-write` 传入 Mock 请求，未做真实参数映射与验证。下表为真实 CLI 目标设计。
 
 插件级权限设置（建议字段 `cliPermission`，三档枚举，缺省 `workspace-write`；`danger-full-access` 只有用户显式保存该值才生效）：
 
@@ -491,13 +538,13 @@ sequenceDiagram
 
 > 参考讨论板 #9 §6 的分组，但按用户拍板的 **C2（本机 CLI，自研驱动）** 调整：Codex 与 agy 都由鲸群自研适配器驱动，不依赖 `@deepseek-ai/dsh-subagent-codex` 与社区 provider。每组以互斥文件所有权划分，便于并行 PR；实际 PR 可按贡献者能力合并阶段，但契约（P1）先冻结。
 
-| 阶段 | 建议所有者范围（文件所有权） | 交付物 | 依赖 |
-| --- | --- | --- | --- |
-| **P1 契约冻结** | `src/config-policy.js`、`src/config.js`、`src/board.js` 及 `test/config*.test.*`、`test/board*.test.*`、`test/team-role-route*` | `executor` 字段/互斥/规范化；板成员 schema 可选 `executor`；`cliPermission` 枚举与默认；规则候选透传；旧配置/旧板字节兼容；错误文案表与纯函数判定（`swarm_assign` 参数 schema 与预检的实际改动归 P3） | 无 |
-| **P2 CLI runner 与适配器** | 新增 `src/cli-runner.js`、`src/cli-codex.js`、`src/cli-agy.js`、`src/cli-provider.js`；新增 `test/cli-runner.test.*`、`test/cli-codex.test.*`、`test/cli-agy.test.*`、`test/cli-provider.test.*` 及测试 fixture（不进真实路径） | 可注入 spawn 的运行器：可执行文件解析、env 清洗、stdin/cwd、UTF-8、缓冲上限、超时/取消杀树；Codex/agy 参数构造与输出提取、终态校验、权限映射（未验证项集中 TODO）；外部 one-shot provider 适配（注册命名空间 id、run id、dispose） | P1 的接口形状；可与 P4 并行 |
-| **P3 Runtime / Tools / Remote / 注册** | `src/runtime.js`、`src/tools.js`、`src/remote.js`、`index.js`（Config schema、provider 注册）+ 新增 `test/runtime-cli.test.*`、`test/tools-cli.test.*`、`test/remote-cli.test.*`、`test/index-cli*.test.*` | drain 的 CLI 分支与运行句柄表；prompt 组装；结果译码写板；取消/超时/失败/重启处理；不支持路径拒绝；`options.executors`；`cliPermission` 保存；宿主 0.3.x 降级；保持缺省路径字节/行为不变 | P1 冻结 + P2 接口；由 P3 集成 |
-| **P4 UI / 文档** | `lib/client.js`、`lib/typert.host.js`（仅在 options 形状需要时）、`README.md`、`docs/ARCHITECTURE.zh.md`、`CHANGELOG.md`、`TESTING.md`（如需要）、`docs/CLI-MODE-*.zh.md`（本功能实现后更新状态）、`test/client*.test.mjs`、`test/whale-ui*.test.mjs` | 设置页“执行方式 + CLI 权限”控件、CLI 时隐藏/禁用 provider/model/effort、可用性提示与危险权限二次确认；成员页 CLI 标签；中英文案；文档与架构更新 | P1 契约；options 形状与 P3 对齐 |
-| **P5 真机验收与发布** | 发布者/协调者：`package.json`（版本，建议 minor，如 1.1.0）、`package-lock.json`、`CHANGELOG.md`、`TESTING.md` 验收记录、`docs/ACCEPTANCE` / PR 验收单；`package.json files[]` 决定是否随包发布 CLI 文档 | 在真实 DSH 0.4.x + 已登录的 `codex` 与 `agy` 上跑完测试方案 §4 的 E2E 与失败路径；0.3.x 降级验证；发布门槛与回滚说明 | P1–P4 合并后；需要真实 CLI 与登录 |
+| 阶段 | 建议所有者范围（文件所有权） | 交付物 | 依赖 | v1.1.0 状态 |
+| --- | --- | --- | --- | --- |
+| **P1 契约冻结** | `src/config-policy.js`、`src/config.js`、`src/board.js` 及 `test/config*.test.*`、`test/board*.test.*`、`test/team-role-route*` | `executor` 字段/互斥/规范化；板成员 schema 可选 `executor`；`cliPermission` 枚举与默认；规则候选透传；旧配置/旧板字节兼容；错误文案表与纯函数判定（`swarm_assign` 参数 schema 与预检的实际改动归 P3） | 无 | **已实现（Mock 切片）**：`executor` 字段/互斥/规范化、板 schema、规则候选与 `plan()` / `retire()` 透传、Remote `saveConfig` / `options`（Mock）；旧配置/旧板兼容有测试。未新增 `src/config-policy.js`（Host/Client 各自判定）；`cliPermission` 未落地。 |
+| **P2 CLI runner 与适配器** | 新增 `src/cli-runner.js`、`src/cli-codex.js`、`src/cli-agy.js`、`src/cli-provider.js`；新增 `test/cli-runner.test.*`、`test/cli-codex.test.*`、`test/cli-agy.test.*`、`test/cli-provider.test.*` 及测试 fixture（不进真实路径） | 可注入 spawn 的运行器：可执行文件解析、env 清洗、stdin/cwd、UTF-8、缓冲上限、超时/取消杀树；Codex/agy 参数构造与输出提取、终态校验、权限映射（未验证项集中 TODO）；外部 one-shot provider 适配（注册命名空间 id、run id、dispose） | P1 的接口形状；可与 P4 并行 | **未实现（仅 Mock 替代）**：只有 `src/cli-mock.js` 进程内确定性 Mock 与可注入 `options.cliMock`；`cli-runner` / `cli-codex` / `cli-agy` / `cli-provider` 与真实 spawn、超时杀树、权限映射均未实现。 |
+| **P3 Runtime / Tools / Remote / 注册** | `src/runtime.js`、`src/tools.js`、`src/remote.js`、`index.js`（Config schema、provider 注册）+ 新增 `test/runtime-cli.test.*`、`test/tools-cli.test.*`、`test/remote-cli.test.*`、`test/index-cli*.test.*` | drain 的 CLI 分支与运行句柄表；prompt 组装；结果译码写板；取消/超时/失败/重启处理；不支持路径拒绝；`options.executors`；`cliPermission` 保存；宿主 0.3.x 降级；保持缺省路径字节/行为不变 | P1 冻结 + P2 接口；由 P3 集成 | **部分实现（Mock 分支）**：runtime / tools / remote / index 的 CLI 路由、Mock 运行、结果写板、失败暂停、取消/重启、拒绝路径、`options.executors` 已实现并有测试；真实 provider 注册、`cliPermission` / `cliTimeoutMs` Config、真实宿主 apply 未实现；`post` 输出未支持。 |
+| **P4 UI / 文档** | `lib/client.js`、`lib/typert.host.js`（仅在 options 形状需要时）、`README.md`、`docs/ARCHITECTURE.zh.md`、`CHANGELOG.md`、`TESTING.md`（如需要）、`docs/CLI-MODE-*.zh.md`（本功能实现后更新状态）、`test/client*.test.mjs`、`test/whale-ui*.test.mjs` | 设置页“执行方式 + CLI 权限”控件、CLI 时隐藏/禁用 provider/model/effort、可用性提示与危险权限二次确认；成员页 CLI 标签；中英文案；文档与架构更新 | P1 契约；options 形状与 P3 对齐 | **部分实现**：`lib/client.js` 设置页执行方式（Mock 标签）、CLI 隐藏 DSH 字段、规则/成员路由编辑与展示、中英文案与校验已实现（VM harness + fake remote 测试）；真实 Edge / 真实宿主页面挂载未验证；本规划、测试方案、README、TESTING、CHANGELOG 与版本 1.1.0 随本轮更新；`docs/ARCHITECTURE.zh.md` 未在本轮修改。 |
+| **P5 真机验收与发布** | 发布者/协调者：`package.json`（版本，建议 minor，如 1.1.0）、`package-lock.json`、`CHANGELOG.md`、`TESTING.md` 验收记录、`docs/ACCEPTANCE` / PR 验收单；`package.json files[]` 决定是否随包发布 CLI 文档 | 在真实 DSH 0.4.x + 已登录的 `codex` 与 `agy` 上跑完测试方案 §4 的 E2E 与失败路径；0.3.x 降级验证；发布门槛与回滚说明 | P1–P4 合并后；需要真实 CLI 与登录 | **未完成**：`package.json` / `package-lock.json` 已升到 1.1.0，但未 `npm publish` / 安装；真实 CLI E2E 未执行；发布验证待协调者合并验收后进行。 |
 
 **跨组验证命令（在源码检出根目录执行；改动涉及 UI/Remote 时必跑）**：
 
@@ -512,9 +559,9 @@ npm run release:check               # 发布前由发布者执行
 
 - 修改 `lib/typert.host.js`/Remote 描述符或 `src/typert.js` 时必须按 [架构文档 §9](./ARCHITECTURE.zh.md) 的同步流程运行 `node tools/sync-wire.mjs --write` 并跑 contract/client/remote 测试。
 - 修改 `lib/client.js` 后必须跑离线预览与真实 Edge 检查（见 `TESTING.md`）。
-- 本规划文档自身（docs-only）不修改源码；其验收仅要求 `npm run check` 与文档检查，见测试方案 §4 T-REG。
+- 本轮是文档 + 版本收尾（不含源码 / 测试改动）；工作树内实跑 `npm test`、`npm run check`、`node tools/guard-shortcuts.mjs --base v1.0.3` 与定向 CLI 测试，记录见 §1.1.3。
 
-**验证层级说明**：`npm run check` 只做语法与元数据/同步校验，不能证明运行时行为；`npm test` 默认套件不含真实 CLI 与真实 Edge；真实 CLI E2E 必须人工按测试方案执行并记录证据。
+**验证层级说明**：`npm run check` 只做语法与元数据/同步校验，不能证明运行时行为；`npm test` 默认套件不含真实 CLI 与真实 Edge；本次 CLI 用例全部基于进程内 Mock，不启动真实 CLI、不联网、不登录；真实 CLI E2E 必须人工按测试方案执行并记录证据。
 
 ---
 
@@ -535,7 +582,8 @@ npm run release:check               # 发布前由发布者执行
 | 11 | 输出被伪造/越权 | CLI 自报 pass、自报其他成员、引用旧 brief | 运行时固定作者身份；板面一致性校验 + `board.js` 既有门禁；worker 不能发 review；pass 需指定 verifier 且至少一条 confirmed；未知/歧义输出拒绝 |
 | 12 | 测试缺口与 CI 无法覆盖真实 CLI | 假 CLI 全绿但真机不通 | 明确分层：fake 自动化只证明协议与进程处理；真实 E2E 人工必做并记录版本/结果；CI 默认不跑真实 CLI；退出标准单列（见测试方案 §7） |
 | 13 | 成本/耗时/资源 | 长任务占满进程/CPU；多次唤醒重复上下文 | 超时上限与可配置；一次交付一个在途；prompt 有界截断；测试大输出；并发上限列为待决定问题 |
-| 14 | 用户误解“CLI 模式已可用” | 文档/UI 未标明 Proposed | 本阶段文档显式标注 Proposed/未实现；README 仅放规划链接；实现前不发布版本、不改默认行为 |
+| 14 | 用户误解“CLI 模式已可用” | 文档 / UI 未标明 Mock 预览 | README / 设置页明确标注 `Codex CLI（Mock）` / `agy CLI（Mock）` 与“不启动真实 Codex / agy”；本 RFC 与测试方案写明 Mock 边界与真实 CLI 未实现；发布说明不得宣称真实 CLI 可用；真实 E2E 完成前不摘掉 Mock 标签 |
+| 15 | Mock 结果被误当真实交付 | Mock 报告 `checks` 全 `not_run`、evidence 写明未执行真实命令 / 未改文件；未登录或未适配的 CLI 仍可被选 | 输出带 `[mock-cli]` 标识且报告文案显式声明模拟；文档 / 测试方案反复标注边界；真实适配器接入时保留 schema / 板面门禁并补真实 E2E；不把 Mock 报告当实现 / 验收证据 |
 
 ---
 
@@ -559,32 +607,35 @@ npm run release:check               # 发布前由发布者执行
 - **先开 issue/讨论**：涉及契约字段名、权限档位、错误文案的变更，先在 issue 中对齐 §8.5 的待决定问题，避免大改后返工。
 - 按 §6 的阶段拆分 PR，保持文件所有权互斥；一个 PR 不要同时改 P1 契约与 P3 运行时（除非是同一维护者的小步提交且测试齐全）。
 - 需要新增/更新的测试：至少覆盖 §4 的单元、契约（fake CLI）、集成（runtime 假宿主/假 provider）、Remote/UI（若改设置页）与回归；不得通过删改现有断言来让测试变绿。
-- 需要更新的文档：`README.md`（功能状态说明，实现前保持“规划中”）、`docs/ARCHITECTURE.zh.md`（合并后架构）、`CHANGELOG.md`（实现版本）、`TESTING.md`（真机步骤）、本 RFC 与测试方案的“状态/当前未验证项”。
+- 需要更新的文档：`README.md`（功能状态说明，当前为“Mock 预览，实验性”；真实 CLI 接入完成前不得宣称已支持真实 CLI）、`docs/ARCHITECTURE.zh.md`（合并后架构）、`CHANGELOG.md`（实现版本）、`TESTING.md`（真机步骤）、本 RFC 与测试方案的“状态/当前未验证项”。
 - 本地验证命令（在 PR 描述中记录实际输出摘要，不贴长篇日志）：`npm test`、`npm run check`、`node tools/guard-shortcuts.mjs --require-diff`、`node tools/check-metadata.mjs`；UI 改动加 `node tools/browser-check.mjs`/真实 Edge 检查；真实 CLI E2E 按测试方案人工执行并把环境/结果/跳过项写进 PR。
 - 提交里不要包含任何凭据、登录产物、真实 CLI 日志中的敏感内容或 `docs/google/` 参考材料。
 
-### 8.4 当前未验证清单（实现前需逐项确认）
+### 8.4 当前未验证清单（v1.1.0 现状与待确认项）
 
-| 项 | 现状 | 何时验证 |
+| 项 | 现状（v1.1.0） | 何时验证 |
 | --- | --- | --- |
-| `codex` 登录态与真实 `codex exec` 行为 | 本机仅见 `codex-cli 0.180.0` 与 help；未查登录、未真实调用 | P2/P5 真机 |
-| `codex exec --output-schema` 对最终回答的约束效果 | 本机 help 列出该 flag；行为未验证 | P2/P5 |
-| `agy` 是否已安装、可执行名/路径、版本、help | 编写本文档时 PATH 未找到；安装任务状态以讨论板最新报告为准 | P2 前 |
-| `agy` 的打印/非交互入口、`--output-format json`、schema、stdin、权限参数、`--print-timeout` 语义 | 仅来自 `dsh-free-search` 参考实现与社区资料（#5/#6/#9），均未在本机 CLI 上验证 | P2 校准 |
-| `agy` 在默认（不加 `--dangerously-skip-permissions`）下能否以 `workspace-write` 语义工作 | 未知 | P2 真机 |
-| 宿主 `ctx.subagents.registerProvider()` 外部 one-shot 精确签名、能力位、错误码、`dispose()` 语义 | 来自 #9/#10 的调查摘要；未在本分支实现中复核 | P2/P3 |
-| 宿主 0.3.x 无该扩展点时的运行时表现 | 未验证 | P3/回归测试 |
-| Windows 子进程树终止、`.cmd` wrapper、UTF-8 分块解码 | 设计已考虑，未用真实 CLI 验证 | P2 契约/真机 |
-| POSIX 环境（路径、进程组、wrapper） | 未验证 | P2/P5（可选） |
-| 设置页/Remote options 实际渲染 | 未实现 | P4 |
-| 真实 E2E（Codex/agy worker → report → verifier → finish） | **未执行** | P5 |
+| `codex` 登录态与真实 `codex exec` 行为 | 本机仅见 `codex-cli 0.180.0` 与 help；未查登录、未真实调用；真实 adapter 未实现 | 真实适配器完成后 / P5 |
+| `codex exec --output-schema` 对最终回答的约束效果 | help 列出该 flag；行为未验证 | 真实 adapter 阶段 |
+| `agy` 是否已安装、可执行名 / 路径、版本、help | 编写时 PATH 未找到；本轮未改变 | 真实 adapter 前 |
+| `agy` 打印 / 非交互入口、`--output-format json`、schema、stdin、权限参数、`--print-timeout` | 仅参考实现与资料；未验证 | 真实 adapter 校准 |
+| `agy` 默认（不加危险参数）能否以 `workspace-write` 语义工作 | 未知 | 真实 adapter 真机 |
+| 宿主 `ctx.subagents.registerProvider()` 签名 / 能力 / 错误码 / `dispose()` | 未实现也未复核；当前走进程内 Mock 接缝 | 真实 provider 阶段 |
+| 宿主 0.3.x 无该扩展点时的运行时表现 | 未验证；Mock 不依赖该扩展点 | 真实 provider / 宿主兼容测试 |
+| Windows 子进程树终止、`.cmd` wrapper、UTF-8 分块解码 | 未用真实 CLI 验证（Mock 不启动进程）；仅有设计 | 真实 runner 阶段 |
+| POSIX 环境（路径、进程组、wrapper） | 未验证 | 可选 / P5 |
+| 设置页 / Remote options 实际渲染 | 设置页执行方式（Mock）已实现，VM harness + fake remote 覆盖；真实 DSH 页面 / Edge 未验证 | 真实宿主 / Edge 回归 |
+| `cliPermission` 三档与危险二次确认 | 未实现（Config schema 与设置页均无） | 真实 CLI 前 |
+| 真实 E2E（Codex / agy worker → report → verifier → finish） | **未执行** | P5 / 真实适配器后 |
 
 ### 8.5 待决定问题（open questions，不替用户预设答案）
+
+> v1.1.0 进展：#4 已按「规则 worker 规范为扁平 `executor`，兼容输入 `route.executor` 并归一为扁平」实现（见 §1.1）；其余问题在 Mock 预览下仍未决定，其中权限粒度（#1）与 `cliTimeoutMs`（#2）等依赖真实适配器阶段。
 
 1. 权限设置的粒度：仅插件级全局一档，还是允许角色/成员覆盖？`danger-full-access` 的“显式开启”是否需要在 UI 二次确认之外再加一个独立布尔开关？
 2. `cliTimeoutMs` 与其他 CLI 默认值（建议 15 分钟、输出缓冲 16MB）是否合适？是否需要分角色/分任务时长配置？
 3. 是否限制同时运行的 CLI 数量（`cliMaxConcurrency`）与资源消耗提示？
-4. 规则 worker 的字段是扁平 `executor?` 还是统一改成嵌套 `route` 对象？（本文建议前者；改嵌套会影响旧配置兼容，需谨慎。）
+4. 规则 worker 的字段是扁平 `executor?` 还是统一改成嵌套 `route` 对象？（v1.1.0 已落地：规范形态为扁平 `executor`，兼容输入 `route.executor` 并归一为扁平；改嵌套会影响旧配置兼容，仍需谨慎。）
 5. CLI 成员接收公开 `post`/修订后重新运行是否算 MVP 范围？还是 MVP 只允许首次 brief 与 review 退回触发？（本文按“新消息 = 新 one-shot”设计；需冻结边界。）
 6. 是否支持 `post` 类型输出（以及是否把中间进展限定在最终回答的 `post` 中）？
 7. 是否允许用户在插件里为 CLI 传额外参数/模型（例如 `codex -m`、`agy --model`）？MVP 默认让用户在本机 CLI 配置里设置模型，是否需要覆盖？
@@ -598,12 +649,11 @@ npm run release:check               # 发布前由发布者执行
 
 ## 9. 当前状态与非承诺声明
 
-- 本文是 **Proposed 规划文档**，用于在 GitHub 上公开征集贡献者、评审与 PR；**不代表 CLI 模式已实现**，也不构成发布承诺。
-- 截至 2026-12-31：
-  - 仓库 1.0.3 没有任何 CLI 执行器、CLI 配置字段或 CLI 测试；`npm test` 通过与否只反映现有代码，不覆盖本功能。
-  - 本机没有完成任何真实 CLI 端到端验证：早期探测（#5/#6/#13）时 `codex`、`agy` 均未安装；本文编写时本机可见 `codex-cli 0.180.0`（仅 `--version` 与 `exec --help` 只读查看），`agy` 仍不在 PATH；二者登录态与真实 prompt 均未验证。
-  - 所有 CLI 参数、行为、退出码与权限语义都以安装后实际 `--help`/实测为准；本文中标注“建议/TODO/待校准”的部分不得当作已验证事实。
-- 实现完成后，更新本文状态为 Implemented（注明版本与 PR）、补充实测结果与环境记录，并同步更新 [测试方案](./CLI-MODE-TEST-PLAN.zh.md) 的当前状态与未执行项；在此之前，README 与插件 UI 不得宣称“支持 CLI 模式”。
+- 截至 2026-12-31，v1.1.0 已合并 **CLI Mock 垂直切片**（master `af69b7e`）：设置页可选 `Codex CLI（Mock）` / `agy CLI（Mock）`，Mock 运行可完成「派工 → 模拟报告 / 验收 → 真实讨论板门禁 → 收队」，自动化回归与合并冒烟见 §1.1.3。
+- **这不是真实 CLI 集成**：真实 `codex` / `agy` 子进程调用、登录 / 认证、权限三档设置与映射、外部 one-shot provider 注册、多轮 / 续聊 / 流式 / 会话恢复、Windows wrapper / 超时杀进程树、真实宿主 apply 与真实 DSH / Edge 页面挂载均未实现或未验证；真实 CLI E2E（测试方案 T-E2E-01…12）全部 blocked。
+- 本机环境：`codex-cli 0.180.0` 在 PATH（仅 `--version` / `exec --help` 只读查看），`agy` 仍不在 PATH，二者登录态未验证。
+- `package.json` / `package-lock.json` 已在本轮升至 1.1.0，README / TESTING / CHANGELOG / 两份 CLI 文档同步；**尚未 `npm publish`、未安装到任何 profile**，发布与真机验收由协调者 / 发布者在合并后执行。
+- 下一阶段的实现与补测清单见 [测试方案 §10](./CLI-MODE-TEST-PLAN.zh.md#10-后续需要补测修改的清单next--follow-ups)；真实适配器接入前，本文 §2–§6 中标注「建议 / 待决定 / TODO」的内容仍是设计目标，不是已验证事实；Mock 结果不得作为真实 CLI 验收证据。
 
 ---
 

@@ -1,20 +1,21 @@
 # 鲸群 CLI 模式测试方案（Test Plan）
 
-> **状态：Proposed（规划中，尚未实现）** — 本计划是给贡献者实现 CLI 模式后的验收依据，当前仓库 **1.0.3 未包含本功能**，对应自动化用例尚不存在。
+> **状态：Mock 垂直切片已实现并有自动化覆盖（v1.1.0，合并线 `af69b7e`）；真实 CLI E2E 全部 blocked**
 >
 > 日期：2026-12-31
 >
-> 适用版本：`@tigaly/dsh-whale-pod` 1.0.3 之后的 CLI 模式实现（规划基线 `4a45c68`）
+> 适用版本：`@tigaly/dsh-whale-pod` **1.1.0**（Mock 预览；规划基线 `4a45c68`）
 >
 > 对应方案：[CLI 模式接入方案（RFC）](./CLI-MODE-PLAN.zh.md) · [架构设计](./ARCHITECTURE.zh.md) · [异机验收](../TESTING.md)
 
-> **当前状态（先看）**：CLI 模式尚未实现；真实 CLI 端到端（E2E）**未执行**。早期探测（讨论板 #5/#6/#13）记录本机当时没有 `codex`/`agy` 且无认证目录；编写本文档时本机 PATH 上已出现 `codex`（`codex-cli 0.180.0`，`D:\tools\npm-global\codex.cmd`，仅只读查看 `--version` 与 `codex exec --help`），`agy` 仍不在 PATH，二者登录态与真实调用均未验证。下文标注 **blocked** 的 E2E 用例必须等真实 CLI 安装、用户登录并在真实宿主上执行后才能记为通过；不得用 fake CLI 的结果替代，也不得伪造登录。
+> **当前状态（先看）**：v1.1.0 已合并 CLI **Mock** 垂直切片：设置页可选 `Codex CLI（Mock）` / `agy CLI（Mock）`，runtime 通过进程内确定性 Mock 生成带 `[mock-cli]` 标识的 report / review 并经真实 `board.report()` / `review()` 门写板；**不启动真实 `codex` / `agy`、不联网、不登录、不读取或修改工作区**。自动化已有 5 个新测试文件（T-CFG / T-CLI-RUN(Mock) / T-OUT / T-RT / T-UI·OPT 的 Mock 覆盖，详见 §1.1），但**真实 CLI 端到端（T-E2E-01…12）全部 blocked / 未执行**：真实 CLI 适配器尚未实现，本机 `codex-cli 0.180.0` 仅只读查看过 `--version` / `exec --help`、登录态未验证，`agy` 仍不在 PATH。不得用 Mock 或 fake 结果替代真实 E2E，也不得伪造登录。
 
 ---
 
 ## 目录
 
 1. [测试目标与范围](#1-测试目标与范围)
+  - [1.1 当前自动化覆盖与结果](#11-当前自动化覆盖与结果2026-12-31v110)
 2. [测试环境与前置](#2-测试环境与前置)
 3. [分层测试矩阵与失败矩阵](#3-分层测试矩阵与失败矩阵)
 4. [测试用例](#4-测试用例)
@@ -23,6 +24,7 @@
 7. [进入 / 退出标准与阻塞条件](#7-进入--退出标准与阻塞条件)
 8. [与 CI / 发布检查的关系](#8-与-ci--发布检查的关系)
 9. [当前状态与未执行项](#9-当前状态与未执行项)
+10. [后续需要补测/修改的清单（Next / Follow-ups）](#10-后续需要补测修改的清单next--follow-ups)
 
 ---
 
@@ -54,6 +56,43 @@
 - 真实账号/真实登录流程自动化、凭据管理、计费/额度、CLI 版本升级管理。
 - 性能基准与成本测量（仅测大输出、超时、并发下不崩溃/不泄漏进程）。
 - POSIX 全平台的强制发布门槛（作为兼容性测试项，见 §2；MVP 发布验收以 Windows 真机为主，POSIX 结果如实记录）。
+
+## 1.1 当前自动化覆盖与结果（2026-12-31，v1.1.0）
+
+### 1.1.1 合并线与实跑结果
+
+被测代码为 master `af69b7e`（含 `2e6f886` 配置 / 板 / options、`90feca1` 设置 UI、`074e5c1` Mock 运行时与工具校验）；本轮文档与版本收尾在隔离工作树 `cli-docs-110` 内执行，环境为 Windows / Node `v24.22.3` / npm `11.17.0`。
+
+| 命令 / 检查 | 实际结果 | 范围与说明 |
+| --- | --- | --- |
+| `npm test` | **tests 637 / pass 608 / fail 0 / skipped 29，exit 0** | 全量默认套件；29 skipped 为既有真实 Edge opt-in 门控（未设置 `SWARM_PREVIEW_BROWSER_TEST=1`），不是失败 |
+| `npm run check` | exit 0 | `node --check`、`tools/check-metadata.mjs`、`tools/sync-wire.mjs`、`tools/sync-avatar.mjs` 全部通过 |
+| `node tools/check-metadata.mjs` | exit 0，`Plugin metadata OK` | 元数据 / icon / locale / detail 文档 |
+| `node tools/guard-shortcuts.mjs --base v1.0.3` | exit 0，`GUARD PASS` | 无断言削弱 / skip / 删除测试等捷径 |
+| 定向 5 个 CLI 测试文件 | **tests 45 / pass 45 / fail 0 / skipped 0，exit 0** | `node --loader ./tools/test-loader.mjs --test test/cli-config.test.mjs test/cli-ui.test.mjs test/cli-mock.test.mjs test/runtime-cli.test.js test/tools-cli.test.js` |
+| 定向 8 文件（验收者 @verifier-2 #29 在合并线实跑） | **tests 200 / pass 200 / fail 0 / skipped 0** | 上述 CLI 5 文件 + `test/config.test.js` / `test/board.test.js` / `test/client.test.mjs` 回归 |
+| 仓库外只读合并冒烟 `N:\pi-tmp\verifier-2\merge-smoke.mjs`（#29，本轮复核） | **34/34 PASS，smoke_failures=0** | 直接导入合并后真实模块、**不使用 projection shim**：真实 board 全闭环（CLI worker Mock report → DSH verifier review → finish；DSH worker → CLI verifier Mock review → finish）、executor 投影往返保留、UI 形载荷 → `remote.saveConfig` / `normalizeConfig` → `resolveAutoAssignment` → `board.plan`、`options.executors`、`proposalText`、各类拒绝与失败暂停不伪造 |
+| 真实 CLI E2E（T-E2E-01…12） | **blocked / 未执行** | 真实适配器未实现；`agy` 未安装；`codex` 登录态未验证；本轮 by design 只做 Mock |
+
+> 说明：`npm test` 的 637 项已包含 5 个 CLI 测试文件中的 45 项；`npm test` 不运行任何真实 `codex` / `agy` 进程，也不联网。文档 / 版本提交本身不改源码与测试，失败 0 的回归结果针对同一合并线。
+
+### 1.1.2 测试文件与用例 ID 对应（Mock 范围）
+
+| 测试文件 | 实际覆盖点 | 对应原用例 ID | 未覆盖 / 备注 |
+| --- | --- | --- | --- |
+| `test/cli-config.test.mjs`（8 项） | 旧 DSH 规范化字节不变、CLI `codex` / `agy` 规范化与往返、混用 / 未知 executor / CLI narrator 拒绝、`blockedModels` 不拦 CLI、`resolveAutoAssignment` / `plan()` / `retire()` 透传与 `routeOrigin: 'explicit'`、真实 board projection 回放、`Remote.saveConfig` 持久化与非法值拒绝、`options.executors` 形状（`codex`/`agy`，`available:true`、`mock:true`）与调用方修改不污染、provider 目录不可用时仍返回 executors | T-CFG-01～12、T-CFG-14（`resolveAutoAssignment` 与 board 候选；`proposalText` 的 Mock 标签由仓库外合并冒烟覆盖）、T-CFG-15（混用 / 未知 route 拒绝）、T-UI-OPT-01、T-UI-OPT-05、T-UI-OPT-09 | **T-CFG-13（`cliPermission` 默认值与三档）未覆盖：Config schema 与设置页均未实现该字段**；规则 worker 嵌套 `route.executor` 输入有测试 |
+| `test/cli-ui.test.mjs`（10 项） | 中英文案与校验 key 成对、旧配置保持 DSH、CLI 路由归一 / 校验 / 只保留 `{executor}`、混用与 narrator CLI 被客户端校验拒绝、`options.executors` 优先 Host 并按 locale 本地化 Mock 标签、旧宿主无 `executors` 时内置 Mock 回退、`RouteFields` 显示 Mock 选项并隐藏 DSH 字段、切回 DSH 恢复、角色默认 / 团队规则保存只写 `{executor}`、规则团队路由应用到 worker、WorkerCard / MemberCard 显示 `CLI: <executor>`、切换执行方式清理另一模式字段 | T-UI-OPT-03、T-UI-OPT-05、T-UI-OPT-06、T-UI-OPT-07、T-UI-OPT-08、T-UI-OPT-09（旧宿主回退） | **T-UI-OPT-02 的不可用禁用 / 原因提示未测（测试只断言 available:false 透传与标签本地化）**；**T-UI-OPT-04 权限三档与危险二次确认未实现**；**T-UI-OPT-10 真实 Edge 未运行**（本文件是 VM harness + fake remote） |
+| `test/cli-mock.test.mjs`（9 项） | CLI route 形状助手（拒绝混用 / 未知、DSH 不变）、Mock worker 成功异步且带标识并解析为合法 report、Mock verifier 针对 pending 报告产出 pass 与核验、7 种结果模式（`fail` / `timeout` / `throw` / `invalid-json` / `empty` / `schema-error` / `success`）的确定性输出、`WHALE_CLI_MOCK_RESULT` / `WHALE_CLI_MOCK_DELAY_MS` 与显式 options 优先、非法模式拒绝、延迟 / gate 运行取消抛 `AbortError`、`parseCliResult` 围栏 / 平衡 JSON / 说明文字 / CRLF / BOM / 字符串内括号转义、重复相同候选可接受、不同候选拒绝、严格 schema（未知字段 / 缺必填 / 枚举 / 空 checks / verification 至少 confirmed / residualRisk 长度 / 角色类型）与板面一致性（brief、worker、report、指定 verifier）、`post` 类型拒绝、payload builder 导出 | T-OUT-01、T-OUT-02、T-OUT-03、T-OUT-04、T-OUT-05、T-OUT-06、T-OUT-07、T-OUT-08、T-OUT-09、T-OUT-10、T-OUT-11、T-OUT-12、T-OUT-15（Mock 的 `empty` / `invalid-json` / `schema-error`；非真实 agy）、T-OUT-16、T-OUT-18；T-CLI-RUN 的 Mock 运行契约部分（结果对象字段、取消） | **T-CLI-RUN-01～17 的真实 runner / adapter 条款（参数构造、env 清洗、cwd、UTF-8 分块、stdin、超时杀进程树、`.cmd` wrapper、可用性探测、大输出、非零退出诊断、并发隔离、Codex JSONL / `--output-last-message`、agy JSON 信封终态）未实现、未覆盖**；T-OUT-13（脱敏 / 截断 notice）、T-OUT-14（`post` 映射）、T-OUT-17（超长 / 超量字段边界）、T-OUT-19（板面门禁竞争）未在 CLI Mock 测试中单独覆盖（board 既有测试覆盖部分门禁） |
+| `test/runtime-cli.test.js`（11 项） | CLI worker 仅走 Mock → 真实 report 写板 → `waiting` 并唤醒 DSH verifier、CLI verifier 被 DSH worker 报告唤醒 → Mock pass review → 唤醒协调者、非零 / 超时 / 抛错 / 坏 JSON / 旧 brief 一律暂停且不伪造报告（`@system` notice、不调用原生 interrupt / sendMessage）、移除 CLI 成员中止在途 Mock 并忽略迟到输出、round close / stop 与 runtime dispose 中止在途 Mock、重启后 CLI `working` 成员暂停且不重试、`recoverMember` 拒绝 CLI、新定向帖唤醒暂停的 CLI 成员发起新 one-shot、私信 / 换模 / `isolated` / narrator 拒绝、CLI auditor 报告可无 verifier 收队、无 executor 成员保持 DSH `spawn` 路径且不调用 Mock | T-RT-01、T-RT-04、T-RT-05、T-RT-07、T-RT-08、T-RT-09、T-RT-10、T-RT-11、T-RT-12、T-RT-13、T-RT-14、T-RT-15（定向新帖唤醒为一次新 Mock 运行；运行中公开帖排队未单列）、T-RT-17、T-RT-18（旧 brief / 越权一致性由解析器与 runtime 拒绝）、T-RT-20 | T-RT-02 的部分（CLI verifier route 预检与首次报告前不启动由 tools / runtime 测试覆盖，运行路径由本文件覆盖）；T-RT-03（prompt 有界 / 字段完整性断言）、T-RT-06（changes → worker 新一次 one-shot）、T-RT-16（预检不可用：Mock 恒可用，只有未知 executor 拒绝）、T-RT-19（prompt 有界化）未专门覆盖；本文件仍使用 test-only projection shim（见 1.1.3） |
+| `test/tools-cli.test.js`（7 项） | `swarm_assign` 接受 CLI worker route、跳过 DSH `validateRoute` / `resolveCallConfig`、发布 `{executor}`；接受 CLI `verifier_route` 与配置的 CLI verifier / auditor 默认路由；混用 / 未知 / 缺字段在 publish 前拒绝；显式 `executor:'dsh'` 归一为旧 DSH 路由并走 DSH 校验；`isolated:true` + CLI 在任何 worktree 检查前拒绝；`swarm_manage model` 拒绝 CLI 成员与切成 CLI；旧 DSH `swarm_assign` 行为不变 | T-RT-01、T-RT-02、T-RT-12、T-RT-16（未知 executor 拒绝；真实不可用预检未覆盖）、T-CFG-06、T-CFG-07、T-CFG-15 | 真实 CLI 不可用预检（未安装 / 宿主无外部 provider）未实现；`post` / 多轮未覆盖 |
+
+### 1.1.3 Mock 边界与 projection shim
+
+- **不启动任何真实进程**：`src/cli-mock.js` 是进程内异步确定性实现，不 `spawn`、不访问网络、不读取登录态 / 凭据、不读写工作区、不创建 git 提交；`options.cliMock` 可注入替身用于测试。
+- **输出明确标注 Mock**：worker / auditor 的 Mock report 与 verifier 的 Mock review 文本带 `[mock-cli][codex|agy]`；`evidence` / `changes` / `notRun` / `residualRisk` 明写「模拟、未运行真实命令 / 未改文件 / 未创建提交」；report 的 `checks` 全部 `result: 'not_run'`。verifier 的 Mock pass 只是一条基于板面记录的 `inspect/confirmed`（不是真实 diff / 命令核验），仅用于打通协议与写板门禁。
+- **结果模式与失败注入**：`success`（默认）/ `fail`（`ok:false, exitCode:2`）/ `timeout`（`timedOut:true`）/ `throw`（抛 `WHALE_CLI_MOCK_THREW`）/ `invalid-json`（exit 0 但无 JSON）/ `schema-error`（缺 `evidence`）/ `empty`（空回答）；由 `WHALE_CLI_MOCK_RESULT` 或 `createCliMock({ result })` 控制；`WHALE_CLI_MOCK_DELAY_MS` 或 `{ delayMs }` 模拟延迟；`{ gate }` 可控制挂起；取消 / 延迟在 `AbortSignal` 中止时抛 `AbortError`。非法模式抛 `WHALE_CLI_MOCK_CONFIG`。
+- **`runtime-cli.test.js` 的 test-only projection shim**：该文件在分支阶段内置 `cliProjection()`，把 CLI 路由临时替换成占位 DSH 路由喂给当时的 board projection，再恢复 `{ executor }`。合并线 `src/board.js` 已原生支持 `executor`（`cli-config.test.mjs` 与仓库外合并冒烟均经真实 projection 验证 34/34），因此该 shim **已冗余但无害**；它不影响生产代码，也不代表真实 projection 未覆盖，但会让本文件不再直接经过真实 route schema。列为后续清理 / 保留评估项（§10 F-09）。
+- **未覆盖的真实路径**：任何真实 `codex` / `agy` 子进程、登录 / 未登录 / 权限拒绝、超时杀进程树 / Windows `.cmd` / 部分输出 exit 0、真实 DSH 浏览器页面挂载、真实宿主 `apply()` / Config 全量校验均未执行；本计划 §4.7 的真实 E2E 仍全部 blocked。
 
 ---
 
@@ -109,6 +148,8 @@ agy --version                   # 期望 exit 0；当前可能 not found → 记
 | L5 手工 E2E | 真实 `codex` / `agy` + 真实 DSH 0.4.x + 真实登录：极小 worker → report → verifier → finish；失败/取消/重启/权限 | 人工按 §6 剧本操作并记录证据 | 不写入 CI；结果记录在 PR/验收单 | **否（人工门槛，发布前必做）** |
 | L6 回归 | 现有全部测试、`npm run check`、guard-shortcuts、metadata、browser check、旧行为 | 现有命令集 | 仓库根目录命令 | 是 |
 
+> v1.1.0 现状：L1 / L3 / L4 的 Mock 子集已实现并有自动化（§1.1.2）；L2 的真实 fake CLI runner / adapter 与 fake provider 契约测试未实现（`src/cli-runner.js` 等不存在），本文 L2 行是真实适配器阶段的目标；L5 真实 E2E 全部 blocked；L6 回归通过。
+
 ### 3.2 失败矩阵（必须全部有对应用例）
 
 | 失败情形 | 期望处理（方案 §5.4） | 对应用例 |
@@ -128,11 +169,13 @@ agy --version                   # 期望 exit 0；当前可能 not found → 记
 | 大输出 / 超长错误 | 缓冲上限、截断标记、通知截断脱敏；不 OOM、不把全文写板 | T-CLI-RUN-11、T-OUT-13 |
 | 并发（多成员/多运行） | 各成员独立运行句柄；取消一个不影响其他；同一成员同时至多一个在途 | T-CLI-RUN-15、T-RT-15 |
 
+> v1.1.0 现状：失败矩阵中与真实进程 / 登录 / 认证 / 权限 / 终态判定（如非零退出、超时杀进程树、部分输出 exit 0）相关的项未验证；Mock 仅以 `fail` / `timeout` / `throw` / `invalid-json` / `schema-error` / `empty` 模拟结果失败并在 runtime 暂停、不伪造报告。非法 JSON / schema / 板面冲突 / 取消 / 重启的 Mock 路径已验证，见 §1.1.2。
+
 ---
 
 ## 4. 测试用例
 
-> 约定：**方式** = `自动`（建议进入 `npm test` 默认套件）/ `自动(opt-in)`（需环境变量或真实 CLI）/ `手测`；**优先级** = P0（MVP 发布前必须有证据）/ P1（MVP 应有）/ P2（可后续）。所有用例在**实现落地后**才有对应测试代码；当前均未执行。
+> 约定：**方式** = `自动`（建议进入 `npm test` 默认套件）/ `自动(opt-in)`（需环境变量或真实 CLI）/ `手测`；**优先级** = P0（MVP 发布前必须有证据）/ P1（MVP 应有）/ P2（可后续）。用例 ID 保持原规划；v1.1.0 已落地的 Mock 覆盖见 §1.1.2（含未覆盖项），其余用例在真实 CLI 适配器落地后才会有对应测试代码，当前未执行。
 
 ### 4.1 T-CFG：配置与路由契约
 
@@ -257,7 +300,7 @@ agy --version                   # 期望 exit 0；当前可能 not found → 记
 
 ### 4.7 T-E2E：真实 CLI 手工端到端（当前 blocked）
 
-> 以下全部需要真实安装并**已由用户登录**的 `codex` 与 `agy`、真实 DSH 0.4.x 宿主与（CLI 模式实现的）本地插件构建。**当前状态：blocked**（实现未存在；编写本文档时 `agy` 未安装、登录态未验证、E2E 未执行）。执行时按 §6 记录版本、OS、commit、板号与结果，禁止记录凭据。
+> 以下全部需要真实安装并**已由用户登录**的 `codex` 与 `agy`、真实 DSH 0.4.x 宿主与（真实 CLI 适配器实现的）本地插件构建。**当前状态：blocked**（真实 CLI 适配器未实现；`agy` 未安装；登录态未验证；E2E 未执行；v1.1.0 仅为 Mock 预览）。执行时按 §6 记录版本、OS、commit、板号与结果，禁止记录凭据。
 
 | ID | 场景 / 前置 | 输入 / 操作 | 预期结果 | 方式 | 优先级 | 当前状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -426,6 +469,7 @@ E2E 记录：
 - `npm test` 与 `npm run check` 在干净检出上可运行（`npm ci --ignore-scripts` 后可复现）。
 - P1 契约（字段名、权限取值与默认、错误文案、输出 JSON schema）已冻结并写入方案/PR 描述。
 - 真实 E2E 的进入条件：真实 DSH 0.4.x 宿主 + 用户已安装并登录 `codex` 与 `agy` + 有真实 CLI 版本的 `--help` 记录；否则 E2E 标 blocked，不得进入“发布验收通过”。
+- v1.1.0 的 Mock 预览按已声明的 Mock 子集验收（§1.1）；真实 CLI 适配器验收仍须满足以上进入标准并完成 §4.7 E2E。
 
 ### 7.2 退出标准（Exit criteria）
 
@@ -436,6 +480,8 @@ E2E 记录：
 - `npm run check` exit 0；`node tools/guard-shortcuts.mjs --require-diff` exit 0；`node tools/check-metadata.mjs` exit 0。
 - 改动涉及 UI/Remote 时，真实 Edge 检查（`node tools/browser-check.mjs` 或 `TESTING.md` 指定方式）通过并记录开关。
 - 回归：T-REG-06/07/08（DSH 全流程、旧板回放、宿主降级）通过。
+
+**v1.1.0 Mock 预览的退出范围**：本轮自动化（T-CFG / T-OUT / T-RT / T-UI·OPT 的 Mock 子集与 T-REG 回归）全绿、`npm run check` / guard / metadata 通过、文档与版本同步即可作为 Mock 预览交付；真实 CLI E2E 人工门槛保持 blocked，必须写入 README / CHANGELOG / 本方案，不得宣称真实 CLI 已通过或已上线。真实 CLI 功能本身的发布仍须完成下列人工项。
 
 **人工（真实环境，发布前必须完成并记录）**：
 
@@ -455,11 +501,12 @@ E2E 记录：
 3. 宿主缺少 `ctx.subagents.registerProvider()` 或外部 one-shot 契约与方案不符，尚未解决；
 4. 真实 DSH 0.4.x 宿主 / 真实 Edge 环境不可用（UI 用例）；
 5. agy 的权限/非交互参数未校准，无法确认默认 `workspace-write` 不携带危险参数或无法工作；
-6. 被测实现尚未合入（当前状态）。
+6. 真实 CLI 适配器尚未实现（v1.1.0 仅为 Mock 预览），或被测实现尚未合入；
+7. 真实 DSH / Edge 页面挂载或真实宿主 apply 未验证（UI / 宿主集成项）。
 
 ### 7.4 残留风险登记（合并前需复核）
 
-每次验收至少在 PR/验收单记录：未验证的 CLI 版本差异、未覆盖的平台、未跑的 E2E、权限映射的待校准项、宿主小版本差异、已知但接受的限制（如无冷恢复、无 isolated）、以及本计划中因环境原因无法执行的用例。
+每次验收至少在 PR/验收单记录：未验证的 CLI 版本差异、未覆盖的平台、未跑的 E2E、权限映射的待校准项、宿主小版本差异、已知但接受的限制（如无冷恢复、无 isolated）、以及本计划中因环境原因无法执行的用例。v1.1.0 已登记：真实 CLI 全部未验证、`cliPermission` 未实现、`post` 未支持、共享策略模块未抽出、`runtime-cli` projection shim 冗余待清理、真实 Edge 未跑。
 
 ---
 
@@ -476,19 +523,22 @@ E2E 记录：
   node tools/check-metadata.mjs
   node tools/browser-check.mjs        # UI/Remote 改动时；具体开关按 TESTING.md
   ```
+- v1.1.0 的 CLI 自动化全部为**进程内 Mock / fake remote / VM harness**：不启动真实 codex / agy，不联网、不登录；`npm test` 中 29 个 skipped 为真实 Edge opt-in 用例；定向 CLI 命令：`node --loader ./tools/test-loader.mjs --test test/cli-config.test.mjs test/cli-ui.test.mjs test/cli-mock.test.mjs test/runtime-cli.test.js test/tools-cli.test.js`（v1.1.0 实跑 45/45 pass）。
 - CI 默认运行的是 **fake CLI 驱动的单元/契约/集成测试**（不联网、无需登录、无模型费用）；真实浏览器场景沿仓库现有 opt-in 约定。
 - 修改 Remote/wire/typert 时跑同步命令与 contract/client/remote 测试（见 `docs/ARCHITECTURE.zh.md` §9）。
-- 文档-only 改动（如本规划文档）只需 `npm run check` 与文档检查，不要求新增测试；不要为此修改源码或测试。
+- 文档-only 改动只需 `npm run check` 与文档检查，不要求新增测试；不要为此修改源码或测试。本轮版本收尾实际还运行了全量 `npm test`、guard 与定向 CLI 测试，结果见 §1.1.1。
 
 ### 8.2 真实 CLI 与 CI
 
 - 真实 `codex` / `agy` 调用**不能**作为默认 CI 门槛：依赖本机安装与用户登录、会产生额度/费用、结果有随机性，且登录凭据不应进入 CI。
 - 若未来增加真实 CLI 测试，必须 **opt-in**（例如显式环境变量开启、在维护者/发布自托管环境运行），默认 `skip`，并在测试名称/输出中明确区分 `fake` 与 `real`；不在 PR CI 中请求或保存用户 token。
 - 登录态测试只作为人工验收项（T-E2E-01/09），不做自动化。
+- v1.1.0 的真实 CLI 调用仍未实现；当前默认套件中的 CLI 用例为 Mock，不属于 §5 fake CLI 的真实子进程契约层（该层尚未实现）。
 
 ### 8.3 发布检查建议
 
-- 合并/发布前由维护者在真实环境执行 §7.2 的人工 E2E 并附证据；`npm run release:check`（包含 guard-shortcuts、check-metadata、browser-check、release-check）按仓库既有流程执行；版本、CHANGELOG、`TESTING.md`/README 状态同步更新（实现后方可把“规划中”改为“已支持”，并写清已知限制）。
+- 合并 / 发布前由维护者在真实环境执行 §7.2 的人工 E2E 并附证据；`npm run release:check`（包含 guard-shortcuts、check-metadata、browser-check、release-check）按仓库既有流程执行；版本、CHANGELOG、`TESTING.md` / README 状态同步更新：v1.1.0 只可把“规划中，尚未实现”改为“Mock 预览，实验性”，真实 CLI 接入完成并 E2E 通过前不得改成“已支持真实 CLI”。
+- v1.1.0 是 Mock 预览版本：版本、CHANGELOG、README / TESTING / 本方案须写明 Mock 预览与真实 CLI 未实现；不得因为 Mock 自动化全绿把真实 E2E 写成通过。真实 CLI 适配器合并前，发布说明只可宣称 Mock 预览。
 - 若 CLI 文档随 npm 包发布，需同步 `package.json files[]` 与 `npm pack --dry-run --ignore-scripts --json` 核对；若仅保留在 GitHub 文档，PR 中说明即可。
 - 发布门槛建议：P0 自动化全绿 + 两个 CLI 的最小闭环 E2E 证据 + 取消/重启/权限至少各一项真实证据；任一 CLI 未完成 E2E 时，发布说明不得声称其已验证，并把限制写入 README/CHANGELOG。
 
@@ -496,14 +546,35 @@ E2E 记录：
 
 ## 9. 当前状态与未执行项
 
-| 项 | 当前状态（2026-12-31） |
+| 项 | 当前状态（2026-12-31，v1.1.0） |
 | --- | --- |
-| CLI 模式实现 | **未实现**（仓库 1.0.3 无 CLI executor / 配置 / 测试） |
-| 本计划的自动化用例 | **不存在**；需随实现新增（T-CFG / T-CLI-RUN / T-OUT / T-RT / T-UI-OPT / T-REG） |
-| 真实 CLI 安装 | 早期探测（#5/#6/#13）：`codex`、`agy` 均未安装；编写本文档时本机 PATH 已可见 `codex-cli 0.180.0`（`D:\tools\npm-global\codex.cmd`，仅只读 `--version` / `exec --help`），`agy` 仍不在 PATH；安装任务状态以讨论板最新报告为准 |
-| 登录态 | **未验证**（未执行任何登录/认证检查；插件不应自动化登录） |
-| 真实 CLI 调用 / E2E | **未执行**（T-E2E-01…12 全部 blocked；未做真实 prompt、未验证真实输出/权限/取消） |
-| 原型验证 | 仅讨论板 #9/#10/#13 的只读调查与架构推断；未在代码中验证外部 provider 签名与 Windows 行为 |
-| 本测试方案自身 | 规划文档；`npm run check` 类型的 docs-only 检查由本次 PR 执行并记录；不代表任何 CLI 功能已验证 |
+| CLI 模式实现 | **Mock 垂直切片已实现**（v1.1.0，master `af69b7e`）：配置 / 板 / options、设置页执行方式、`src/cli-mock.js`、runtime / tools Mock 分支；真实 CLI adapter 未实现 |
+| 本计划的自动化用例 | **部分实现并已有结果**：T-CFG（除 T-CFG-13）、T-CLI-RUN（仅 Mock 运行契约，真实 runner 未实现）、T-OUT（report / review 解析与严格校验；`post` 未支持）、T-RT（Mock 分支）、T-UI·OPT（Mock / VM harness，真实 Edge 未跑）、T-REG（全量回归通过）；详见 §1.1.2 与 §10 |
+| 真实 CLI 安装 | `codex-cli 0.180.0` 在 PATH（仅只读 `--version` / `exec --help`）；`agy` 不在 PATH（本轮未改变） |
+| 登录态 | **未验证**；插件不自动化登录；Mock 不需要登录 |
+| 真实 CLI 调用 / E2E | **未执行 / blocked**（T-E2E-01…12 全部 blocked；真实 adapter 未实现，未做真实 prompt / 输出 / 权限 / 取消） |
+| 原型验证 | 已合并的 Mock 切片经 637/608/0/29 全量测试、定向 45/45、验收者 8 文件 200/200 与仓库外真实模块合并冒烟 34/34 验证；真实宿主 / 真实 CLI 仍未验证 |
+| 本测试方案自身 | 随 v1.1.0 文档收尾更新：新增 §1.1 当前覆盖与结果、§10 后续补测清单与 §9 状态；docs / version 变更按 `npm run check`、全量 `npm test`、guard 实跑记录（见 §1.1.1） |
 
-**结论**：本计划是给贡献者实现 CLI 模式后的验收依据。实现前请先阅读 [方案文档](./CLI-MODE-PLAN.zh.md) 的待决定问题与未验证清单；实现后按 §7 的进入/退出标准逐项取证，任何因环境/登录/未实现导致的不可执行项都如实标记 **blocked / not_run**，不得以假设或 fake 结果替代。
+**结论**：本计划是 CLI 模式的验收依据。v1.1.0 已交付 **Mock 预览**（自动化覆盖与边界见 §1.1），真实 CLI 适配器与真实 E2E 仍为 blocked；真实接入后按 §7 的进入 / 退出标准逐项取证，并按 §10 的后续清单补齐真实登录、权限、进程树、Windows wrapper、真实宿主 / Edge、Mock → 真实切换与发布验证。任何因环境 / 登录 / 未实现导致的不可执行项都如实标记 **blocked / not_run**，不得以假设或 Mock / fake 结果替代真实 CLI 验收证据。
+
+---
+
+## 10. 后续需要补测 / 修改的清单（Next / Follow-ups）
+
+> 按优先级排列；P0 为真实 CLI 接入 / 发布前必须完成，P1 为正式可用前应完成，P2 可后续迭代。每项完成后把证据（命令、结果、环境、commit、板号）回填本方案 §1.1 / §4.7 对应状态。
+
+| 编号 | 项 | 现状 | 优先级 | 前置条件 | 退出标准 |
+| --- | --- | --- | --- | --- | --- |
+| F-01 | 真实 Codex 最小 worker 闭环（T-E2E-01 / T-E2E-02） | **blocked**：真实 adapter 未实现；`codex` 登录态未验证 | P0 | 真实 `src/cli-codex.js` + runner + 外部 provider 或等效接缝；`codex` 已由用户登录；真实 DSH 0.4.x；隔离临时 Git 仓库 | 真实 CLI 改文件并提交（按协议）；板面出现真实 report（changes/checks/notRun，带 commit）；DSH 或 CLI verifier `pass`；`swarm_finish` 成功；记录版本 / commit / 板号 |
+| F-02 | 真实 agy 最小 worker 闭环（T-E2E-01 / T-E2E-03） | **blocked**：`agy` 未安装 / 不在 PATH；adapter 未实现 | P0 | 安装 agy 并由用户登录；按 `agy --help` 校准非交互参数 / JSON 输出 / 权限 / 超时 | 同 F-01，用 `executor:'agy'` 完成闭环；未完成前 README / CHANGELOG 不得宣称 agy 已验证 |
+| F-03 | 登录 / 未登录 / 认证失效与权限不足（T-E2E-09、T-E2E-06、T-RT-08） | **blocked / 未覆盖**：Mock 只有模拟失败 | P0 | 真实 adapter；安全的隔离用户配置 / 临时 HOME，严禁改动用户真实认证文件 | 未登录 / 认证失败 / 权限拒绝均明确报错 → 成员 `paused` + notice，不自动登录、不提权、不写报告；不挂死（超时兜底） |
+| F-04 | 权限三档设置与映射（T-CFG-13、T-UI-OPT-04、T-E2E-07） | **未实现**：`cliPermission` 不在 Config / 设置页；无 `read-only` / `workspace-write` / `danger-full-access` 映射 | P0 | index.js Config + 设置页控件 + 危险二次确认 + Codex / agy 参数校准 | 默认 `workspace-write`；三档可保存 / 读回；`read-only` 真机阻止写入；`danger-full-access` 仅显式确认后生效、默认与普通任务不带危险参数；隔离目录验证 |
+| F-05 | 真实超时 / 取消 / 进程树 / Windows wrapper / agy exit0 部分输出（T-CLI-RUN-07/08/09/16/17、T-E2E-08/11） | **未实现 / 未覆盖**：Mock 不启动进程；`.cmd`、UTF-8 分块、孙进程终止均无真实验证 | P0 | 真实 runner（spawn、stdin、cwd、env allowlist、缓冲上限、超时计时器、`taskkill /T /F` / POSIX 进程组）；按安装 help 校准 agy | 超时 / 取消后主进程与孙进程均终止、无孤儿、无迟到写板；`.cmd` / 含空格路径可启动；中文 / emoji / CRLF 正确；agy `exit 0` 但信封不完整 / 非 `SUCCESS` 判失败不写板 |
+| F-06 | 真实 DSH / Edge 设置页挂载与浏览器回归（T-UI-OPT-10、T-REG-05、T-E2E-10） | **未执行**：仅 VM harness + fake remote 单测；29 个 Edge 用例 skipped | P1 | 真实 Edge（`SWARM_PREVIEW_BROWSER_TEST=1` / `tools/browser-check.mjs`）+ 真实 DSH 0.4.x 宿主加载本地插件 | 设置页实际渲染执行方式（普通模型（DSH）/ Codex CLI（Mock）/ agy CLI（Mock））、选择后隐藏 DSH 字段、保存读回 `{executor}`、narrator 无 CLI 选项、中英文案、窄屏无溢出；0.3.x 宿主降级记录（无外部 provider 时不可用 / 原因，DSH 路由照常） |
+| F-07 | 真实宿主 `apply()` / Config 全量校验 / 外部 provider 契约（T-REG-08、§4.3） | **未实现 / 未验证**：`index.js` 只增 executor 字段；未注册 provider；未在真实宿主 apply | P1 | DSH 0.4.x 宿主源码 / 类型核对；0.3.x 环境；真实 CLI adapter 或 provider | 真实宿主加载不抛错；Config 接受规则 / 角色路由 executor 并拒绝非法值（沿用 normalize）；`options.executors` 按真实可用性返回 `available` / `reason`；0.3.x 缺失扩展点时降级不崩、DSH 路径不变 |
+| F-08 | Mock 结果模式 / 失败注入完整矩阵与补充断言（T-RT-08、T-OUT、T-UI-OPT-02） | **部分覆盖**：7 种模式已在 cli-mock 单测；runtime 覆盖部分失败类型；未覆盖不可用提示、`post`、大输出截断、提示词有界、并发公开帖排队 | P1 | 基于现有 `createCliMock` 与 runtime fixture | `success` / `fail` / `timeout` / `throw` / `invalid-json` / `schema-error` / `empty` × worker / auditor / verifier 均有断言；延迟 / gate 取消覆盖；`WHALE_CLI_MOCK_DELAY_MS` 并发隔离；`options.executors` 不可用原因（未来 real adapter 的 `available:false`）；`proposalText` 标签有仓库内断言；未知模式配置错误提示 |
+| F-09 | 移除或替换 `runtime-cli.test.js` 的 projection shim | **冗余但无害**：合并线 board 已原生支持 executor；该文件仍经 shim | P1 | 确认合并线 `src/board.js` 为唯一基线 | 删除 `cliProjection()` 后 `test/runtime-cli.test.js` 用真实 `src/board.js` projection 全绿；或记录保留理由并锁定 board schema 回归用例 |
+| F-10 | Mock → 真实 CLI 的契约 / 回归切换 | **未开始**：当前只有 `options.cliMock` 接缝，无真实 adapter；`options.executors` 标签与 `proposalText` 含 `(mock)` | P0 | F-01 / F-02 / F-04 / F-05 完成；真实 adapter 实现同一 `invoke(request, signal)` 契约（或等价 provider 接缝） | 真实路径不再输出 `[mock-cli]` / `not_run` 占位；真实 report / review 仍经 `parseCliResult` 严格校验与 `board.report()` / `review()` 门；`npm test` 全量回归（637+）与 DSH 缺省路径不变；UI / Remote 去掉 Mock 标签（或按真实 available 显示）；失败 / 取消 / 重启语义与 Mock 一致或更严格 |
+| F-11 | 发布验证（版本 / 打包 / 安装 / 真机） | **未完成**：仅 `package.json` / `package-lock.json` 升到 1.1.0，未 publish / 未安装；`release:check` 未跑 | P0 | 协调者合并本分支 → 验收者在合并线冒烟 → 发布者决定 push / publish；隔离 profile / 真实 DSH | `npm run release:check`（或维护者指定真机通道）、`npm pack --dry-run --ignore-scripts --json`、隔离 profile 安装 `1.1.0` 后设置页显示 Mock 选项并能跑 Mock 闭环；README / TESTING / CHANGELOG / 两文档一致；真实 E2E 仍 blocked 时发布说明明确 Mock 预览并不得宣称真实 CLI 已上线 |
+| F-12 | 真实 CLI 的后续能力（`post` 输出、多轮 / 续聊 / 流式 / 会话恢复、并发上限、额外参数、诊断文件策略、共享 `config-policy.js`） | **未实现 / 待决定** | P2 | 用户确认 MVP 边界与方案 §8.5 open questions；真实 adapter 基础可用 | 按决定补契约与测试；若不在近期范围，在 README / 方案中保持明确的「不支持」说明，不静默回退或伪造 |
