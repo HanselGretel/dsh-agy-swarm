@@ -72,6 +72,8 @@ worker、verifier、auditor 可以选择 **Codex CLI** 或 **Grok CLI**。两者
 - 在鲸群设置的团队规则中展开成员的高级设置，选择执行方式、CLI 模型和推理强度。可先将团队默认值应用到全部成员，再单独修改。验收员和审计员也可在角色默认模型里配置。保存后对新派工生效，已有成员沿用原路由。
 - 例如，规则成员可设置 `executor: codex`、`cliModel: gpt-6.2-sol`、`cliReasoningEffort: low`。手动派工把同样字段放在 `workers[].route` 或 `verifier_route` 里。两个可选字段都省略时不传模型和强度参数。不能混用 DSH 的 `provider/model/reasoningEffort`。详见[路由优先级与模型列表](docs/CLI-MODE-PLAN.zh.md#按成员选择模型与推理强度)。
 - 每次唤醒都新开进程。默认权限为 `workspace-write`，超时为 15 分钟。全权限会关闭沙箱，需显式确认。请只在可信项目使用。CLI 不支持私信、运行中换模、隔离工作树和重启续跑。
+- CLI 成员的任务、报告和验收记录都在讨论板上，没有独立子会话。成员暂停后，先处理暂停原因，再在讨论板公开点名（例如 `@reader 请重新读取 seed.txt`），即可启动新进程。
+- 在已安装鲸群的 headless 配置下，可用 `dsh headless "/swarm start 读取 seed.txt 并独立验收"` 发起单次任务，无需先打开会话的鲸群开关。Harness 会等待本轮的 CLI 执行和后续验收。请以讨论板的验收结论和收队状态判断任务是否完成。
 - **Windows Grok 2.0.31 没有强制文件隔离**。只读模式拒绝运行。默认工作区写入模式需在设置里确认允许无沙箱运行，确认后仍可能写到项目外。该开关不影响 Codex。
 - [接入方案与限制](docs/CLI-MODE-PLAN.zh.md) · [真机验收记录](docs/CLI-MODE-TEST-PLAN.zh.md)
 

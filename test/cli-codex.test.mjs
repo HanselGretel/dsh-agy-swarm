@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { buildCodexInvocation, createCodexExecutor, probeCodex } from '../src/cli-codex.js'
 import { resolveCliBinary, runCli } from '../src/cli-runner.js'
 
@@ -88,6 +89,15 @@ test('runner bounds output and aborts the child process tree', async () => {
   assert.equal(result.timedOut, false)
   const pid = Number(result.stdout.trim())
   assert.ok(pid > 0)
+  // The direct child's close event can precede the OS reaping its orphaned
+  // grandchild. Still require ESRCH, with a bounded wait for that second exit.
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { process.kill(pid, 0) } catch (error) {
+      if (error.code === 'ESRCH') break
+      throw error
+    }
+    await delay(10)
+  }
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
 })
 

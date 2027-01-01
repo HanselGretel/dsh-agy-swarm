@@ -85,6 +85,16 @@ const help = [
 const success = text => ({ kind: 'success', text })
 const controls = new Set(['board', 'status', 'post', 'tell', 'revise', 'model', 'remove', 'stop', 'help'])
 
+// The one-shot driver submits its argument as ordinary user text, bypassing
+// the command dispatcher. Only an explicit task opts this invocation in.
+function headlessRequest(task) {
+  const text = task?.trim()
+  const match = /^\/swarm\s+(\S+)(?:\s+([\s\S]*))?$/.exec(text ?? '')
+  if (!match || controls.has(match[1])) return
+  const objective = match[1] === 'start' ? match[2] : text.slice('/swarm'.length).trim()
+  if (objective) return { text, objective }
+}
+
 function selectPage(board, tail) {
   const match = /^(?:(\d+)\s*)?(?:@([a-z][a-z0-9-]*))?$/.exec(tail)
   if (!match) throw new Error('用法 /swarm board [编号] [@成员]')
@@ -168,9 +178,12 @@ export async function apply(ctx, config) {
     ? sessionApi : await import('@deepseek-ai/dsh-session-store')
   const handle = await ctx.sessionProjections.register(projection)
   const modeHandle = await ctx.sessionProjections.register(modeProjection)
-  const rt = new SwarmRuntime(ctx, handle, currentConfig.quietMs, records.appendPluginRecord, () => currentConfig)
+  const headless = ctx.get?.('headlessStartup')
+  const rt = new SwarmRuntime(ctx, handle, currentConfig.quietMs, records.appendPluginRecord, () => currentConfig,
+    { headless: Boolean(headless) })
   const mode = new SwarmMode(modeHandle, records.appendPluginRecord)
-  const auto = new SwarmAutoStart({ rt, mode, config: () => currentConfig })
+  const auto = new SwarmAutoStart({ rt, mode, config: () => currentConfig,
+    headlessRequest: headlessRequest(headless?.task) })
   const remote = new SwarmRemote(ctx, rt, () => currentConfig, next => {
     currentConfig = normalizeConfig(next)
     rt.quietMs = currentConfig.quietMs
@@ -184,6 +197,9 @@ export async function apply(ctx, config) {
     handler: invocation => command(rt, () => currentConfig, invocation),
   })
   const global = { global: true }
+  if (headless) ctx.on('agent/turn-stopping', async ({ agent, signal }) => {
+    await rt.waitForCliRuns(agent, signal)
+  }, global)
   ctx.on('subagent/start', info => rt.later(() => rt.onStart(info)), global)
   ctx.on('subagent/end', info => rt.later(() => rt.onEnd(info)), global)
   ctx.on('agent/created', async ({ agent }) => { await Promise.resolve(); rt.restore(agent) }, global)

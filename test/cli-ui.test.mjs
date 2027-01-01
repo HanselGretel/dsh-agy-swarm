@@ -22,7 +22,7 @@ vm.runInContext(`${source.slice(start + startMarker.length, end)}\nglobalThis.pu
   unwrapRemoteResult, descriptorsFor, argsCodec, isRoundWrite, createComposerDraftBook, briefVersion, createWorker, createRule, isPlainObject, stableJson, text,
   LIMITS, missingRouteField, normalizeConfig, cleanConfig, validateConfig, parseKeywords, utf8Length, moveItem,
   prepareOptions, buildRule, addTeamRule, findMatchingTeam, teamSelectionKey, commonWorkerRoute, updateRuleTaskTypes, withWorkerRole, uniqueAlias, withConfigurationMetadata,
-  cliRouteFields, cliCatalogKey, normalizeExecutor, isCliRoute, fallbackExecutors, normalizeExecutors, formatRouteLabel, formatRoutePrimaryLabel, mergeWorkerRoute, firstWorkerRoute,
+  cliRouteFields, cliCatalogKey, normalizeExecutor, isCliRoute, canOpenChildSession, canTellMember, fallbackExecutors, normalizeExecutors, formatRouteLabel, formatRoutePrimaryLabel, mergeWorkerRoute, firstWorkerRoute,
   commandBoardId, boardStats, filterPosts, buildGraph, recordedVerdict, reviewOf, nextRoundAction,
   browserStorage, normalizeWhaleTab, whaleTabStorageKey, readWhaleTab, writeWhaleTab,
   WHALE_SIDE_TAB,

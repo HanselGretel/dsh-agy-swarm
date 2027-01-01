@@ -197,6 +197,7 @@ export class SwarmRuntime {
     this.quietMs = quietMs
     this.appendRecord = appendRecord
     this.getConfig = getConfig
+    this.headless = options.headless === true
     // Only tests inject a mock for every executor.
     this.cliMockInjected = options.cliMock !== undefined
     this.cliExecutors = {
@@ -815,7 +816,10 @@ export class SwarmRuntime {
         const current = board?.members.find(item => item.id === m.id)
         // A running turn owns its current model and outbox. Do not interrupt it or advance its cursor;
         // onEnd will make it waiting and schedule the next delivery through the policy gate below.
-        if (signal.aborted || !current || ['killed', 'paused', 'working'].includes(current.state)) return
+        if (signal.aborted || !current || ['killed', 'paused'].includes(current.state)) return
+        // In headless mode a steer queued before turn-stopping returns keeps
+        // the coordinator alive. An idle notification would arrive too late.
+        if (current.state === 'working' && !(this.headless && current.role === 'coordinator')) return
         // Use one post-flush snapshot for pending work, branching, policy checks and activation options.
         // If another path already consumed the outbox, refreshing pending prevents a duplicate delivery.
         m = current
@@ -922,6 +926,29 @@ export class SwarmRuntime {
     return member.name.slice(0, 23) + '-' + member.id.slice(0, 8)
   }
 
+  // DSH waits for native children but cannot see our one-shot processes.
+  // A native worker can start a CLI verifier after the coordinator went idle,
+  // so join from either turn. A report can itself launch another CLI run.
+  async waitForCliRuns(agent, signal) {
+    if (!this.headless || !this.cliRuns.size) return
+    const owner = this.locate(agent)
+    if (!owner || owner.board.phase !== 'active') return
+    const { root, board: { id } } = owner
+    const pending = () => [...this.cliRuns.values()].filter(run => run.root === root && run.boardId === id)
+    let runs = pending()
+    if (!runs.length) return
+    const stop = AbortSignal.any([signal, this.lifetime.signal])
+    while (runs.length && this.current(root, id)) {
+      await waitWithSignal(stop, () => Promise.all(runs.map(run => run.promise)))
+      runs = pending()
+    }
+    // A pause notice or a batched review can still be in the public outbox.
+    const board = this.current(root, id)
+    if (board && this.pending(board, byName(board, LEAD)).length) {
+      await waitWithSignal(stop, () => this.scheduler.deliver(root, id, root.id))
+    }
+  }
+
   /** Prompt handed to a CLI executor: identity, brief, board context and the output contract. */
   cliPrompt(board, member, text, executor, target) {
     const contract = member.role === 'verifier'
@@ -945,7 +972,9 @@ export class SwarmRuntime {
       member.acceptance?.length ? 'Acceptance checks: ' + JSON.stringify(member.acceptance) : '',
       `Shared board:\n${text}`,
       target ? `Review only worker "${target.name}" (no @), report ${target.report}. Worker brief:\n${target.brief}` : '',
-      'Output contract: the final answer must contain exactly one JSON object inside a ```json fence (or a single balanced JSON object). ' + contract,
+      'Output contract: the final answer must contain exactly one JSON object inside a ```json fence (or a single balanced JSON object). '
+        + 'This schema takes precedence over any output format in the brief or board. Put the requested result in evidence. '
+        + 'Do not add top-level fields. ' + contract,
     ].filter(Boolean).join('\n\n')
   }
 

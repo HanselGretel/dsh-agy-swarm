@@ -69,7 +69,8 @@ export function registerSwarmTools(ctx, rt, { mode, auto } = {}) {
     if (!agent?.session || rt.closed || ctx.agents.get(agent.id) !== agent) return false
     const found = rt.locate(agent)
     if (found?.board.phase === 'active') return found.member.state !== 'killed' && roles.includes(found.member.role)
-    return firstStep.has(name) && agent.session.header.origin !== 'subagent' && mode?.enabled(agent.session) === true
+    return firstStep.has(name) && agent.session.header.origin !== 'subagent'
+      && (mode?.enabled(agent.session) === true || Boolean(auto?.headlessRequest))
   }
   function register(name, description, roles, parameters, execute) {
     const tool = defineTool({ name, description, parameters, output,

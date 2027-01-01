@@ -8,7 +8,7 @@ import { pendingForMember, recoveryTicket } from '../src/delivery.js'
 import { SwarmRuntime } from '../src/runtime.js'
 import { registerSwarmTools, switchModel } from '../src/tools.js'
 
-function fixture(t, { cliMock = createCliMock(), config = {} } = {}) {
+function fixture(t, { cliMock = createCliMock(), config = {}, headless = false } = {}) {
   const session = { header: { id: 'root' } }
   const coordinatorInbox = [], sent = [], starts = [], interrupts = [], prompts = [], resolvedRoutes = []
   const root = { id: 'root', session, status: 'idle', model: { current: () => ({ provider: 'test', model: 'base' }) },
@@ -37,7 +37,7 @@ function fixture(t, { cliMock = createCliMock(), config = {} } = {}) {
     state = projection.apply(state, { seq: seq++, type, ignorable: true, data: structuredClone(data) })
   }
   let currentConfig = { quietMs: 60_000, autoAssign: true, narrator: false, blockedModels: [], maxWorkersPerRound: 8, rules: [], ...config }
-  const rt = new SwarmRuntime(ctx, { stateOf: () => state }, 60_000, write, () => currentConfig, { cliMock })
+  const rt = new SwarmRuntime(ctx, { stateOf: () => state }, 60_000, write, () => currentConfig, { cliMock, headless })
   rt.start(root, 'Mock CLI integration round', [])
   t.after(() => rt.dispose())
   const read = () => rt.board(root)
@@ -66,6 +66,44 @@ async function waitFor(check, label = 'condition', timeoutMs = 3000) {
     await new Promise(resolve => setTimeout(resolve, 5))
   }
 }
+
+test('headless waits through a worker and the verifier it launches before the coordinator goes idle', async t => {
+  const worker = recordingMock(), verifier = recordingMock()
+  const f = fixture(t, { headless: true, cliMock: {
+    invoke: (request, signal) => (request.role === 'worker' ? worker : verifier).cliMock.invoke(request, signal),
+  } })
+  f.rt.agentStatus(f.root, 'running')
+  await f.publish(plan(f.read(), {
+    workers: [{ name: 'writer', brief: 'Read seed.txt.', route: { executor: 'codex' } }],
+    verifier_route: { executor: 'codex' },
+  }, defaultRoute))
+  let stopped = false
+  const join = f.rt.waitForCliRuns(f.root, new AbortController().signal).then(() => { stopped = true })
+  worker.gate.resolve()
+  await waitFor(() => verifier.requests.length === 1, 'CLI review')
+  assert.equal(stopped, false)
+  verifier.gate.resolve()
+  await join
+  assert.equal(f.rt.cliRuns.size, 0)
+  assert.equal(byName(f.read(), 'writer').verdict, 'pass')
+  assert.match(f.coordinatorInbox.at(-1).content.map(block => block.text).join('\n'), /\[pass\]/)
+})
+
+test('aborting a headless turn releases the wait without cancelling a shared run', async t => {
+  const { cliMock, gate } = recordingMock()
+  const f = fixture(t, { headless: true, cliMock })
+  await f.publish(plan(f.read(), { workers: [
+    { name: 'reader', brief: 'Read seed.txt.', route: { executor: 'codex' } },
+  ] }, defaultRoute))
+  const controller = new AbortController()
+  const join = f.rt.waitForCliRuns(f.root, controller.signal)
+  controller.abort()
+  await assert.rejects(join, { name: 'AbortError' })
+  assert.equal(f.rt.cliRuns.size, 1)
+  gate.resolve()
+  await f.rt.waitForCliRuns(f.root, new AbortController().signal)
+  assert.ok(byName(f.read(), 'reader').report > 0)
+})
 
 test('a CLI worker runs only the mock, writes a real report, returns to waiting and wakes its DSH verifier', { timeout: 10000 }, async t => {
   const { cliMock, gate, requests } = recordingMock()
