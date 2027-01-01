@@ -19,6 +19,8 @@ const workerConfig = z.object({
   brief: z.string().max(LIMITS.brief),
   // CLI executor for a rule worker (flat, matching provider/model); absent/'dsh' is the DSH path.
   executor: z.string().max(16),
+  cliModel: z.string().max(LIMITS.model),
+  cliReasoningEffort: z.string().max(LIMITS.reasoningEffort),
   provider: z.string().max(LIMITS.provider).default(''),
   model: z.string().max(LIMITS.model).default(''),
   role: z.string().max(LIMITS.role),
@@ -40,6 +42,8 @@ const ruleConfig = z.object({
 const roleRouteConfig = z.union([
   z.object({
     executor: z.string().max(16),
+    cliModel: z.string().max(LIMITS.model),
+    cliReasoningEffort: z.string().max(LIMITS.reasoningEffort),
     provider: z.string().max(LIMITS.provider).default(''),
     model: z.string().max(LIMITS.model).default(''),
     reasoningEffort: z.string().max(LIMITS.reasoningEffort),
@@ -47,6 +51,9 @@ const roleRouteConfig = z.union([
   z.const(''),
 ])
 export const Config = z.transform(z.object({
+  cliPermission: z.union(['read-only', 'workspace-write', 'danger-full-access'].map(value => z.const(value))),
+  cliTimeoutMs: z.natural().min(1).max(86400000),
+  allowUnsandboxedGrok: z.boolean(),
   quietMs: z.natural().max(LIMITS.quietMs).default(DEFAULT_QUIET_MS),
   autoAssign: z.boolean().default(true),
   // 一等只读「解读助理」角色：默认开启。normalizeConfig 对缺省保持关闭（保护直接构造
