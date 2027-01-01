@@ -98,7 +98,7 @@ export function killCliTree(child, options = {}) {
 
 /**
  * Run one CLI process.
- * options: { cwd, env, timeoutMs, signal, stdin, spawnImpl, killImpl, bufferBytes }
+ * options: { cwd, env, timeoutMs, signal, stdin, spawnImpl, killImpl, bufferBytes, stopOnOutput }
  */
 export function runCli(bin, args, options = {}) {
   const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
@@ -174,14 +174,15 @@ export function runCli(bin, args, options = {}) {
     const onAbort = () => stop('abort')
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
-    const timer = setTimeout(() => {
-      timedOut = true
-      stop('timeout')
-    }, timeoutMs)
+    const timer = setTimeout(() => stop('timeout'), timeoutMs)
     timer.unref?.()
 
-    child.stdout?.on('data', chunk => appendBounded(stdout, chunk, bufferBytes, outState))
-    child.stderr?.on('data', chunk => appendBounded(stderr, chunk, bufferBytes, errState))
+    for (const [name, chunks, state] of [['stdout', stdout, outState], ['stderr', stderr, errState]]) {
+      child[name]?.on('data', chunk => {
+        appendBounded(chunks, chunk, bufferBytes, state)
+        if (!stopped && options.stopOnOutput?.(name, chunk)) stop('output')
+      })
+    }
     child.on('error', error => {
       if (settled) return
       settled = true

@@ -66,12 +66,15 @@ dsh plugin --profile <profile> add @tigaly/dsh-whale-pod@latest
 
 ### 本机 CLI 执行方式（开发版）
 
-worker、verifier、auditor 可以选择 **Codex CLI** 或 **Grok CLI**。两者都会启动真实进程，使用本机登录账号，可能消耗额度并修改文件。模型和推理强度可按成员指定，留空时分别沿用本机默认值。仅 agy 仍为 Mock。**从 1.1.0 预览升级前请检查已有 Codex 规则和角色默认值**，原有 `executor: codex` 会开始真实执行。
+worker、verifier、auditor 可以选择 **Codex CLI**、**Grok CLI** 或 **Codely CLI**。三者都会启动真实进程，使用本机登录账号，可能消耗额度并修改文件。模型和推理强度可按成员指定，留空时分别沿用本机默认值。仅 agy 仍为 Mock。**从 1.1.0 预览升级前请检查已有 Codex 规则和角色默认值**，原有 `executor: codex` 会开始真实执行。
 
-- 先在本机安装、登录并确保 DSH 能找到 `codex` 或 `grok`。也可以用宿主环境变量 `WHALE_CODEX_BIN`、`WHALE_GROK_BIN` 指定可执行文件。插件在选择执行方式后从本机 CLI 读取模型目录，登录失败会暂停任务。
+- 先在本机安装、登录并确保 DSH 能找到 `codex`、`grok` 或 `codely`。也可以用宿主环境变量 `WHALE_CODEX_BIN`、`WHALE_GROK_BIN`、`WHALE_CODELY_BIN` 指定可执行文件。检测到程序不保证已登录或有可用额度。
+- **Codely 默认关闭**。先在终端登录，在鲸群访问设置选择 `read-only` 或 `workspace-write`，确认「允许 Codely CLI 在可信项目中运行」（`allowCodelyToolPolicy: true`）。成员选 `executor: codely` 即可用本机默认模型。需要指定模型或强度时，点击「读取本机模型」。强度范围为 `minimal / low / medium / high / xhigh / max`，实际支持依模型而定。
+- Codely 请求沙箱和严格路径限制。系统级隔离未经验证，只读依赖 CLI 工具策略。工作区写入档会自动批准 worker 的文件编辑，仍可能影响项目外文件。验收员和审计员只请求只读工具。禁用 Shell，全权限档拒绝运行。本机 CLI 可能加载项目配置并保留任务历史。
+- [Codely 真机验收](docs/CLI-MODE-TEST-PLAN.zh.md#125-回归与放行)已覆盖 Chrome 设置页、登录后读取模型目录和纯 stdin 只读交付。Node 测试宿主四轮中三轮签收通过，一轮未签收。真实 DSH Web 闭环和文件写入仍待验证。
 - 在鲸群设置的团队规则中展开成员的高级设置，选择执行方式、CLI 模型和推理强度。可先将团队默认值应用到全部成员，再单独修改。验收员和审计员也可在角色默认模型里配置。保存后对新派工生效，已有成员沿用原路由。
 - 例如，规则成员可设置 `executor: codex`、`cliModel: gpt-6.2-sol`、`cliReasoningEffort: low`。手动派工把同样字段放在 `workers[].route` 或 `verifier_route` 里。两个可选字段都省略时不传模型和强度参数。不能混用 DSH 的 `provider/model/reasoningEffort`。详见[路由优先级与模型列表](docs/CLI-MODE-PLAN.zh.md#按成员选择模型与推理强度)。
-- 每次唤醒都新开进程。默认权限为 `workspace-write`，超时为 15 分钟。全权限会关闭沙箱，需显式确认。请只在可信项目使用。CLI 不支持私信、运行中换模、隔离工作树和重启续跑。
+- 每次唤醒都新开进程。默认权限为 `workspace-write`，超时为 15 分钟。Codex 和 Grok 的全权限会关闭沙箱，需显式确认。请只在可信项目使用。CLI 不支持私信、运行中换模、隔离工作树和重启续跑。
 - CLI 成员的任务、报告和验收记录都在讨论板上，没有独立子会话。成员暂停后，先处理暂停原因，再在讨论板公开点名（例如 `@reader 请重新读取 seed.txt`），即可启动新进程。
 - 在已安装鲸群的 headless 配置下，可用 `dsh headless "/swarm start 读取 seed.txt 并独立验收"` 发起单次任务，无需先打开会话的鲸群开关。Harness 会等待本轮的 CLI 执行和后续验收。请以讨论板的验收结论和收队状态判断任务是否完成。
 - **Windows Grok 2.0.31 没有强制文件隔离**。只读模式拒绝运行。默认工作区写入模式需在设置里确认允许无沙箱运行，确认后仍可能写到项目外。该开关不影响 Codex。
@@ -174,7 +177,7 @@ dsh --profile <profile> --dump-config   # 应只有一条：id: agy-swarm / name
 
 - [交接与发布 SOP](https://github.com/tigaly/dsh-agy-swarm/blob/master/docs/HANDOFF.zh.md)：发布位、安装/回滚、迁移与已知坑
 - [架构设计](https://github.com/tigaly/dsh-agy-swarm/blob/master/docs/ARCHITECTURE.zh.md)：Host/Client 分层、投影与 Remote 契约
-- [CLI 模式接入方案（Codex / Grok 开发版）](docs/CLI-MODE-PLAN.zh.md) · [CLI 模式测试方案（当前覆盖与后续补测清单）](docs/CLI-MODE-TEST-PLAN.zh.md)
+- [CLI 模式接入方案（Codex / Grok / Codely 开发版）](docs/CLI-MODE-PLAN.zh.md) · [CLI 模式测试方案（当前覆盖与后续补测清单）](docs/CLI-MODE-TEST-PLAN.zh.md)
 - [异机验收](TESTING.md) · [组队预演](https://github.com/tigaly/dsh-agy-swarm/blob/master/docs/simulate.md) · [PR 验收单导出](https://github.com/tigaly/dsh-agy-swarm/blob/master/docs/ACCEPTANCE.zh.md)
 - [推荐功能 TODO](docs/功能TODO.md)
 - [变更记录](CHANGELOG.md)：0.7.x 起逐版本记录；更早版本的细节在 git 历史里

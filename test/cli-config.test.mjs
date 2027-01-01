@@ -97,7 +97,7 @@ test('CLI executor routes normalize and round-trip while legacy DSH output stays
   }
   assert.deepEqual(normalizeConfig(JSON.parse(JSON.stringify(legacy))), legacy)
 
-  for (const executor of ['codex', 'agy', 'grok']) {
+  for (const executor of ['codex', 'agy', 'grok', 'codely']) {
     const other = executor === 'codex' ? 'agy' : executor === 'agy' ? 'grok' : 'codex'
     const config = normalizeConfig({
       verifierRoute: { executor },
@@ -185,15 +185,15 @@ test('CLI executor routes reject mixed DSH fields, unknown executors and CLI nar
 
   for (const executor of ['claude', 'CODEX', 'Codex', 42, true, {}]) {
     assert.throws(() => normalizeConfig({ verifierRoute: { executor } }),
-      /verifierRoute\.executor must be one of dsh, codex, agy or grok/)
+      /verifierRoute\.executor must be one of dsh, codex, agy, grok, codely/)
     assert.throws(() => normalizeConfig({ auditorRoute: { executor } }),
-      /auditorRoute\.executor must be one of dsh, codex, agy or grok/)
+      /auditorRoute\.executor must be one of dsh, codex, agy, grok, codely/)
     assert.throws(() => normalizeConfig({ rules: [{ id: 'bad', name: 'Bad', keywords: ['k'], workers: [
       { name: 'bad-worker', brief: 'b', executor },
-    ] }] }), /workers\[0\]\.executor must be one of dsh, codex, agy or grok/)
+    ] }] }), /workers\[0\]\.executor must be one of dsh, codex, agy, grok, codely/)
   }
 
-  for (const executor of ['codex', 'agy', 'grok']) {
+  for (const executor of ['codex', 'agy', 'grok', 'codely']) {
     assert.throws(() => normalizeConfig({ narratorRoute: { executor } }),
       /narratorRoute: Only worker, verifier and auditor can use a CLI executor; narratorRoute only accepts a DSH route/)
     assert.throws(() => normalizeConfig({ narratorRoute: { executor, provider: 'test', model: 'base' } }),
@@ -306,7 +306,7 @@ test('plan() rejects mixed or unknown executor routes fail-closed', () => {
   ] }), /Invalid route: executor "codex" cannot be combined with provider, model or reasoningEffort/)
   assert.throws(() => plan(j.board, { workers: [
     { name: 'unknown', brief: 'Unknown', route: { executor: 'claude' } },
-  ] }), /Invalid route executor "claude": expected dsh, codex, agy or grok/)
+  ] }), /Invalid route executor "claude": expected dsh, codex, agy, grok, codely/)
   assert.throws(() => plan(j.board, { workers: [
     { name: 'narrator-cli', brief: 'Narrator', route: { executor: 'codex' } },
   ], verifier_route: { executor: 'unknown' } }), /Invalid route executor/)
@@ -371,8 +371,8 @@ test('Remote saveConfig persists CLI executor routes and rejects invalid ones wi
 test('Remote options exposes real and mock CLI executors without dropping existing fields', async t => {
   const f = remoteFixture(t, { config: { autoAssign: false, rules: [] } })
   const options = await f.remote.options({})
-  assert.deepEqual(options.executors.map(item => item.id), ['codex', 'agy', 'grok'])
-  assert.deepEqual(options.executors.map(item => item.label), ['Codex CLI', 'agy CLI（Mock）', 'Grok CLI'])
+  assert.deepEqual(options.executors.map(item => item.id), ['codex', 'agy', 'grok', 'codely'])
+  assert.deepEqual(options.executors.map(item => item.label), ['Codex CLI', 'agy CLI（Mock）', 'Grok CLI', 'Codely CLI'])
   for (const item of options.executors.filter(entry => entry.id === 'agy')) {
     assert.equal(item.available, true)
     assert.equal(item.mock, true)
@@ -398,7 +398,7 @@ test('Remote options exposes real and mock CLI executors without dropping existi
   options.executors[0].available = false
   options.executors.push({ id: 'evil' })
   const again = await f.remote.options({})
-  assert.deepEqual(again.executors.map(item => item.id), ['codex', 'agy', 'grok'])
+  assert.deepEqual(again.executors.map(item => item.id), ['codex', 'agy', 'grok', 'codely'])
   assert.equal(again.executors[0].label, 'Codex CLI')
   assert.equal(again.executors[0].available, codexAvailable)
   await assert.rejects(f.remote.options({ extra: true }), /Unexpected endpoint argument/)
@@ -409,7 +409,7 @@ test('Remote options keeps executors when the provider catalog is unavailable', 
   const options = await offline.remote.options({})
   assert.deepEqual(options.providers, [])
   assert.equal(options.providerError, 'Provider directory offline')
-  assert.deepEqual(options.executors.map(item => item.id), ['codex', 'agy', 'grok'])
+  assert.deepEqual(options.executors.map(item => item.id), ['codex', 'agy', 'grok', 'codely'])
   assert.ok(options.executors.filter(item => item.id === 'agy').every(item => item.available === true && item.mock === true))
   assert.equal(options.executors.find(item => item.id === 'grok').mock, false)
   assert.equal(options.taskTypes.length, 8)
@@ -420,10 +420,11 @@ test('Remote options keeps executors when the provider catalog is unavailable', 
 test('CLI policy round-trips through remote editing without changing omitted defaults', async t => {
   const f = remoteFixture(t)
   for (const cliPermission of ['read-only', 'workspace-write', 'danger-full-access']) {
-    const config = { cliPermission, cliTimeoutMs: 19000, allowUnsandboxedGrok: false }
+    const config = { cliPermission, cliTimeoutMs: 19000, allowUnsandboxedGrok: false, allowCodelyToolPolicy: true }
     const saved = await f.remote.saveConfig({ config })
     for (const key of Object.keys(config)) assert.equal(saved.config[key], config[key])
   }
+  assert.throws(() => normalizeConfig({ allowCodelyToolPolicy: 1 }), /allowCodelyToolPolicy/)
   assert.throws(() => normalizeConfig({ cliPermission: 'off' }), /cliPermission/)
   assert.throws(() => normalizeConfig({ allowUnsandboxedGrok: 'yes' }), /allowUnsandboxedGrok/)
   for (const cliTimeoutMs of [-1, 0, 1.5, '3', 86400001]) {
@@ -475,11 +476,44 @@ test('remote save, assignment, projection and role defaults preserve separate CL
   await f.remote.saveConfig({ config: { ...saved, verifierRoute: { executor: 'grok', cliModel: '', cliReasoningEffort: '' } } })
   assert.deepEqual(f.remote.config({}).config.verifierRoute, { executor: 'grok' })
   await assert.rejects(f.remote.models({ executor: 'codex', provider: 'test' }), /either provider or executor/)
-  await assert.rejects(f.remote.models({ executor: 'agy' }), /codex or grok/)
+  await assert.rejects(f.remote.models({ executor: 'agy' }), /codex, grok or codely/)
   const mock = { executor: 'codex', models: [{ id: 'sol', efforts: ['high'] }], efforts: ['high'] }
   f.rt.cliCatalog = async () => mock
   const listed = await f.remote.models({ executor: 'codex' })
   assert.deepEqual(listed, mock)
   listed.models.length = 0
   assert.equal(mock.models.length, 1)
+})
+
+test('Codely options only probe installation, model reads are explicit, and new settings round-trip', async t => {
+  const { codelyFixture } = await import('./fixtures/codely-fixture.mjs')
+  const local = codelyFixture(t)
+  const f = remoteFixture(t)
+  const index = async () => (await f.remote.options({})).executors.find(item => item.id === 'codely')
+  const item = await index()
+  assert.deepEqual(item, { id: 'codely', label: 'Codely CLI', available: true, mock: false, reason: undefined })
+  assert.deepEqual(local.calls(), [])
+  assert.throws(() => f.rt.assertCliReady('codely'), /allowCodelyToolPolicy/)
+  const route = { executor: 'codely', cliModel: 'sample', cliReasoningEffort: 'max' }
+  await f.remote.saveConfig({ config: { verifierRoute: route, auditorRoute: route, allowCodelyToolPolicy: true,
+    rules: [{ id: 'cli', name: 'Local', keywords: ['sample'], workers: [{ name: 'reader', brief: 'Inspect', ...route }] }] } })
+  assert.deepEqual(f.remote.config({}).config.verifierRoute, route)
+  assert.deepEqual(f.remote.config({}).config.auditorRoute, route)
+  assert.deepEqual(resolveAutoAssignment(f.getConfig(), 'sample').workers[0].route, route)
+  f.rt.assertCliReady('codely')
+  assert.deepEqual(local.calls(), [])
+  const first = await f.remote.models({ executor: 'codely' })
+  assert.deepEqual(first.models, [{ id: 'sample' }])
+  first.models.length = 0
+  assert.deepEqual((await f.remote.models({ executor: 'codely' })).models, [{ id: 'sample' }])
+  assert.equal(local.calls().length, 1)
+  await f.remote.models({ executor: 'codely', refresh: true })
+  assert.equal(local.calls().length, 2)
+  await assert.rejects(f.remote.models({ executor: 'codely', refresh: 1 }), /boolean/)
+  await assert.rejects(f.remote.models({ executor: 'codely', provider: 'test' }), /either provider or executor/)
+  await assert.rejects(f.remote.models({ executor: 'codely', cwd: local.dir }), /Unexpected endpoint argument/)
+  process.env.WHALE_CODELY_BIN = local.dir
+  assert.equal((await index()).available, false)
+  assert.match((await index()).reason, /WHALE_CODELY_BIN/)
+  assert.throws(() => f.rt.assertCliReady('codely'), /WHALE_CODELY_BIN/)
 })

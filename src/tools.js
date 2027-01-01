@@ -2,7 +2,8 @@ import { resolve } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { LEAD, boardText, byName, finish, message, note, plan, report, review, revise } from './board.js'
 import { waitWithSignal } from './abort.js'
-import { assertCliAvailable, isCliRoute, normalizeMemberRoute } from './cli-mock.js'
+import { CLI_EXECUTORS, assertCliAvailable, isCliRoute, normalizeMemberRoute } from './cli-mock.js'
+import { CLI_EFFORTS } from './cli-models.js'
 import { repositoryOf, resolveSeamRepo, rewritesSince, verifySeamCommit } from './seam.js'
 
 const string = (description, required = false) => ({ type: 'string', description, ...(required && { required }) })
@@ -25,11 +26,11 @@ const dshRoute = { type: 'object',
   reasoningEffort: string('Optional effort supported by the selected model.'),
 } }
 const route = { type: 'object',
-  description: 'Optional route for this worker: either a DSH provider/model route (provider + model, optional reasoningEffort; must be one of the routes DSH authorizes for child agents), or a CLI executor route { "executor": "codex" | "agy" | "grok" }. codex and grok launch real local CLIs using local accounts. Omit cliModel and cliReasoningEffort to keep their local defaults. Only agy is simulated. If you assign a proposed CLI candidate by the same name and role, omit route to keep its settings. An explicit route replaces the full selection. A CLI route cannot be combined with provider/model/reasoningEffort and does not support isolated worktrees. Omit to use the configured child default or inherit the coordinator.',
+  description: 'Choose an authorized DSH child route (provider + model, optional reasoningEffort) or a local CLI route (executor, optional cliModel and cliReasoningEffort). Omit the CLI overrides to keep local defaults. CLI routes cannot include provider/model/reasoningEffort or use isolated worktrees. Omit route to keep a proposed CLI candidate’s settings for the same name and role, otherwise use the configured child default or inherit the coordinator. An explicit route replaces the full selection.',
   additionalProperties: false, properties: {
-  executor: { type: 'string', enum: ['dsh', 'codex', 'agy', 'grok'], description: 'CLI executor for this member. "dsh" is accepted as the explicit legacy DSH marker and stripped. Do not pass provider/model/reasoningEffort with them. codex/grok run locally. Only agy is simulated.' },
-  cliModel: string('Optional local Codex or Grok CLI model id.'),
-  cliReasoningEffort: string('Optional CLI effort supported by this model. Grok: low, medium, high, xhigh. Codex: see the local model catalog.'),
+  executor: { type: 'string', enum: ['dsh', ...CLI_EXECUTORS], description: 'codex, grok and codely launch real local CLIs using local accounts. Only agy is simulated. "dsh" is accepted as an explicit DSH marker and stripped.' },
+  cliModel: string('Optional local Codex, Grok or Codely CLI model id.'),
+  cliReasoningEffort: string(`Optional CLI effort if supported by the model. Grok accepts ${CLI_EFFORTS.grok.join(', ')}. Codely accepts ${CLI_EFFORTS.codely.join(', ')}. See the local catalog for Codex.`),
   provider: string('DSH provider id (DSH routes only).'), model: string('Exact model id (DSH routes only).'),
   reasoningEffort: string('Optional effort supported by the selected model (DSH routes only).'),
 } }

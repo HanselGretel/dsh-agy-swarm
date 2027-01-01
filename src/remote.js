@@ -3,8 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { byName, message, nonblank, note, revise } from './board.js'
 import { LIMITS, copyConfig, normalizeConfig } from './config.js'
 import { configurationOptions } from './options.js'
-import { probeCodex } from './cli-codex.js'
-import { probeGrok } from './cli-grok.js'
+import { CLI_PROBES } from './cli-catalog.js'
 import { waitWithSignal } from './abort.js'
 
 const isPlainObject = value => {
@@ -17,12 +16,14 @@ const snapshot = board => ({ board: structuredClone(board) })
 // 只探测本机二进制，不查登录。
 // 新数组每次返回，调用方修改 options.executors 不会污染后续请求。
 function cliExecutors() {
-  const codex = probeCodex()
-  const grok = probeGrok()
+  const codex = CLI_PROBES.codex()
+  const grok = CLI_PROBES.grok()
+  const codely = CLI_PROBES.codely()
   return [
     { id: 'codex', label: 'Codex CLI', available: codex.available, mock: false, reason: codex.reason || undefined },
     { id: 'agy', label: 'agy CLI（Mock）', available: true, mock: true },
     { id: 'grok', label: 'Grok CLI', windows: process.platform === 'win32', available: grok.available, mock: false, reason: grok.reason || undefined },
+    { id: 'codely', label: 'Codely CLI', available: codely.available, mock: false, reason: codely.reason || undefined },
   ]
 }
 
@@ -157,11 +158,12 @@ export class SwarmRemote {
   }
 
   async models(args) {
-    argsOf(args, ['provider', 'executor'])
+    argsOf(args, args?.executor === 'codely' ? ['provider', 'executor', 'refresh'] : ['provider', 'executor'])
     if ('executor' in args) {
       if ('provider' in args) throw new Error('Choose either provider or executor.')
-      if (args.executor !== 'codex' && args.executor !== 'grok') throw new Error('Expected a codex or grok executor.')
-      return structuredClone(await this.rt.cliCatalog(args.executor))
+      if (typeof args.executor !== 'string' || !Object.hasOwn(CLI_PROBES, args.executor)) throw new Error('Expected a codex, grok or codely executor.')
+      if ('refresh' in args && typeof args.refresh !== 'boolean') throw new Error('Expected a boolean refresh flag.')
+      return structuredClone(await this.rt.cliCatalog(args.executor, { refresh: args.refresh }))
     }
     const provider = text(args.provider, 'provider', 128)
     if (typeof this.ctx.llm?.listModels !== 'function') throw new Error('The Host LLM catalog is unavailable.')

@@ -293,3 +293,32 @@ test('user-cancel stamps are dropped when a member detaches, the round closes or
   await f.runtime.dispose()
   assert.equal(f.runtime.userCancels.size, 0, 'dispose clears the map')
 })
+
+test('a native worker turn-stopping hook waits for its Codely review in headless mode', async t => {
+  const { codelyFixture } = await import('./fixtures/codely-fixture.mjs')
+  const { report } = await import('../src/board.js')
+  const program = codelyFixture(t)
+  const f = harness(t)
+  f.ctx.get = key => key === 'headlessStartup' ? { task: '/swarm start Inspect' }
+    : key === 'workingDirectory' ? { get: () => program.dir } : undefined
+  await apply(f.ctx, { narrator: false, allowCodelyToolPolicy: true, cliTimeoutMs: 5000 })
+  const rt = useBoardStore(f)
+  t.after(() => rt.dispose())
+  rt.start(f.root, 'Inspect', [])
+  const board = () => rt.board(f.root)
+  await rt.publish(f.root, board().id, plan(board(), { workers: [{ name: 'reader', brief: 'Check' }],
+    verifier_route: { executor: 'codely' } }, f.root.model.current()))
+  const worker = byName(board(), 'reader')
+  program.hold('hold-review')
+  await rt.publish(f.root, board().id, report(board(), worker, 'Sample', worker.briefNo))
+  const agent = { ...f.child, id: worker.id }
+  let stopped = false
+  const join = f.listeners['agent/turn-stopping'][0]({ agent, signal: new AbortController().signal }).then(() => { stopped = true })
+  await flush()
+  assert.equal(stopped, false)
+  program.release('hold-review')
+  await join
+  assert.equal(byName(board(), 'reader').verdict, 'pass')
+  assert.equal(program.calls().length, 1)
+  assert.equal(rt.cliRuns.size, 0)
+})

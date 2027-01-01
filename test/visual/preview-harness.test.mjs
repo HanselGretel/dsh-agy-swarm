@@ -1380,11 +1380,13 @@ test('real Edge saves and reopens independent CLI models and filters per-model e
     const result = await capturePreview({
       html: await browserHtml('normal', 15000, 'settings', true, false, data => {
         data.config = stored
+        data.options.executors = ['codex', 'agy', 'grok', 'codely'].map(id => ({ id, available: true, mock: id === 'agy' }))
         data.options.cliModels = {
           codex: { executor: 'codex', efforts: ['low', 'high'], models: [
             { id: 'sol', efforts: ['low', 'high'] }, { id: 'luna', efforts: ['low'] },
           ] },
           grok: { executor: 'grok', efforts: ['low', 'medium', 'high', 'xhigh'], models: [{ id: 'grok-one' }] },
+          codely: { executor: 'codely', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], models: [{ id: 'sample' }] },
         }
       }),
       edgePath: findEdge(), viewport: { width: 880, height: 780 }, page: 'settings',
@@ -1407,18 +1409,29 @@ test('real Edge saves and reopens independent CLI models and filters per-model e
           assert.equal(await evaluate(field(second + 'cliReasoningEffort') + '.options.length'), 2)
           await change('verifierRoute.executor', 'grok')
           await change('verifierRoute.cliReasoningEffort', 'medium')
+          await change('auditorRoute.executor', 'codely')
+          assert.equal(await evaluate("window.__remoteEvents.some(e => e.name === 'models' && e.payload?.executor === 'codely')"), false)
+          await evaluate("Array.from(document.querySelectorAll('button')).find(b => b.textContent === '读取本机模型').click()")
+          await change('auditorRoute.cliModel', 'sample')
+          await change('auditorRoute.cliReasoningEffort', 'max')
+          await evaluate("window.confirm = () => true; document.querySelector('[data-field-path=allowCodelyToolPolicy]').click()")
           const save = "document.querySelector('.agy-savebar .agy-btn.primary')"
           await waitUntil('!' + save + '.disabled')
           await evaluate(save + '.click()')
           await waitUntil("window.__remoteEvents.some(event => event.name === 'saveConfig' && event.type === 'resolved')")
           stored = normalizeConfig(await evaluate("window.__remoteEvents.find(event => event.name === 'saveConfig' && event.type === 'call').payload.config"))
           assert.deepEqual(stored.verifierRoute, { executor: 'grok', cliReasoningEffort: 'medium' })
+          assert.deepEqual(stored.auditorRoute, { executor: 'codely', cliModel: 'sample', cliReasoningEffort: 'max' })
+          assert.equal(stored.allowCodelyToolPolicy, true)
           assert.equal('cliReasoningEffort' in stored.rules[0].workers[1], false)
         }
         assert.equal(await evaluate(field(first + 'cliModel') + '.value'), 'sol')
         assert.equal(await evaluate(field(first + 'cliReasoningEffort') + '.value'), 'high')
         assert.equal(await evaluate(field(second + 'cliModel') + '.value'), 'luna')
         assert.equal(await evaluate(field('verifierRoute.cliReasoningEffort') + '.value'), 'medium')
+        assert.equal(await evaluate(field('auditorRoute.cliModel') + '.value'), 'sample')
+        assert.equal(await evaluate(field('auditorRoute.cliReasoningEffort') + '.value'), 'max')
+        assert.equal(await evaluate("window.__remoteEvents.filter(e => e.type === 'call' && e.name === 'models' && e.payload.executor === 'codely').length"), reopen ? 0 : 1)
         assert.equal(await evaluate("window.__remoteEvents.filter(e => e.type === 'call' && e.name === 'models' && e.payload.executor === 'codex').length"), 1)
         if (reopen) {
           await change(first + 'executor', 'grok')

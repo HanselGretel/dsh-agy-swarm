@@ -2,6 +2,15 @@
 
 基于 `@tigaly/dsh-whale-pod` 0.8.7-rc.1。以下是排期建议。当前候选的合并验证见 [异机验收](../TESTING.md)，新功能可以独立立项。
 
+## 已接入，完成部分真机验收 · Codely CLI（开发分支）
+
+- [x] 对照本机 Codex 执行器和 Codely CLI，完成[接入调研与实施拆分](./CLI-MODE-PLAN.zh.md#11-codely-cli-接入计划)及[测试计划](./CLI-MODE-TEST-PLAN.zh.md#12-codely-cli-测试计划)。
+- [x] 接通成员路由、纯 stdin 进程、模型目录、六档强度、权限确认和设置页。用临时程序验证失败处理、取消、交接与真实 DSH headless 返工收队。
+- [x] 宿主 Chrome 回归 44/44 通过，含设置保存和重开。登录后已读到模型目录，并通过纯 stdin 只读任务取回文件标记。Node 测试宿主[四轮只读样本](./CLI-MODE-TEST-PLAN.zh.md#125-回归与放行)中三轮签收通过。
+- [ ] 排查 Codex → Codely 首轮未签收的原因。新目录独立复测通过，首轮仍为 `pending`。
+- [ ] 用独立登录环境核对纯 stdin 的长任务、文件写入与外部路径边界、设备授权和本地历史。当前只接受明确确认风险的可信项目。
+- [ ] 补测真实 DSH Web 双向验收与收队、Microsoft Edge、Windows、系统级读写隔离和超时，完成 E01–E06。
+
 ## 已完成 · CLI 成员的模型与推理等级（工作区开发版）
 
 - [x] Codex 与 Grok 的模型和推理强度可按成员单独设置，两项都可留空，沿用本机默认，不更改全局配置。

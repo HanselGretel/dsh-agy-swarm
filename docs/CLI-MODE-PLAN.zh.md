@@ -1,26 +1,28 @@
 # 鲸群 CLI 模式接入方案（RFC / Roadmap）
 
-> **2027-01-01 · 工作区开发版（未发布）**。本节与 §10 是当前运行契约。§1.1 和 §9 记录 1.1.0 的 Mock 基线，§2–8 保留原方案和可选设计，涉及未实现项时以本节为准。
+> **2027-01-01 · 工作区开发版（未发布）**。本节与 §10、§11 是当前运行契约。§1.1 和 §9 记录 1.1.0 的 Mock 基线，§2–8 保留原方案和可选设计，涉及未实现项时以本节为准。
 >
 > [真机验收记录](./CLI-MODE-TEST-PLAN.zh.md) · [配置入口](../README.md) · [按成员选择模型](#按成员选择模型与推理强度)
+>
+> **[Codely CLI](#11-codely-cli-接入计划)** 已接入，默认关闭。必须确认工具策略风险后才可派工。真实 DSH headless 使用离线程序完成交付。登录后已实测模型目录、纯 stdin 只读交付和 Node 测试宿主下的签收。真实 DSH Web、写入和系统级隔离仍待验证。见[验收记录](./CLI-MODE-TEST-PLAN.zh.md#125-回归与放行)。
 
 ## 当前接入方式
 
-- Codex 和 Grok 使用真实 CLI，agy 使用进程内 Mock。原来保存的 Codex Mock 路由升级后也会启动真实进程，请先核对自动派工规则。协调者、解读助理和监控者仍走 DSH。
-- 规则成员写 `executor: codex` 或 `executor: grok`。工具使用 `workers[].route.executor` 和 `verifier_route.executor`。角色默认值为 `verifierRoute` 和 `auditorRoute`。一次派工的显式路由优先。CLI 使用自己的模型与推理强度字段，不继承 DSH 的 provider、model、reasoningEffort 或 blockedModels。
+- Codex、Grok 和 Codely 使用真实 CLI，agy 使用进程内 Mock。原来保存的 Codex Mock 路由升级后也会启动真实进程，请先核对自动派工规则。协调者、解读助理和监控者仍走 DSH。
+- 规则成员写 `executor: codex`、`executor: grok` 或 `executor: codely`。工具使用 `workers[].route.executor` 和 `verifier_route.executor`。角色默认值为 `verifierRoute` 和 `auditorRoute`。一次派工的显式路由优先。CLI 使用自己的模型与推理强度字段，不继承 DSH 的 provider、model、reasoningEffort 或 blockedModels。
 - 采用现有 `SwarmRuntime.cliRuns` 管理一次性进程，未注册 DSH provider。每次唤醒传入目标简报、负责路径、验收项与待处理帖子。验收员按顺序逐份处理报告，结论必须对应此次投递的报告号。未指定目录时沿用会话目录，验收优先使用被验成员目录。取消、超时、非零退出或无效 JSON 不得生成成功记录。
-- `src/cli-runner.js` 限制环境变量和输出，支持 Windows 原生程序与 .cmd/.bat 包装器，关闭时终止进程树。PATH 以外可设置宿主环境变量 `WHALE_CODEX_BIN` 或 `WHALE_GROK_BIN`。Windows 也检查用户的 `.grok/bin/grok.exe`。可用性只检测文件，不验证登录或模型额度。
+- `src/cli-runner.js` 限制环境变量和输出，支持 Windows 原生程序与 .cmd/.bat 包装器，关闭时终止进程树。PATH 以外可设置宿主环境变量 `WHALE_CODEX_BIN`、`WHALE_GROK_BIN` 或 `WHALE_CODELY_BIN`。Windows 也检查用户的 `.grok/bin/grok.exe`。可用性只检测文件，不验证登录或模型额度。
 - Codex 使用 `codex exec --json --ephemeral --skip-git-repo-check -C <cwd> -s <permission> -c approval_policy=never --output-last-message <file> -`。提示经 stdin 输入，只读取隔离临时目录中的最终回答文件（上限 256 KiB），结束后清除。不会从工具事件中提取报告。Windows 沙箱档指定 `-c windows.sandbox=unelevated`，本机仅传 `-s workspace-write` 曾退回只读。未添加 `--trust` 或绕过审批和沙箱的参数。
-- Grok 使用临时提示文件与 JSON 信封，详见 §10。两个 CLI 使用各自的本机账号，插件不登录，不注入宿主 API 密钥。CLI 自身配置和工具可影响行为，请使用可信环境。
+- Grok 使用临时提示文件与 JSON 信封，详见 §10。三个 CLI 使用各自的本机账号，插件不登录，不注入宿主 API 密钥。CLI 自身配置和工具可影响行为，请使用可信环境。
 
 ### 按成员选择模型与推理强度
 
-在设置页的团队规则中展开成员的高级设置，选 Codex CLI 或 Grok CLI。可按团队统一应用，也可逐个修改。模型与推理强度都可单独留在「本机默认」。解读助理只走 DSH，agy 模拟执行不提供这两项。旧配置只写 `executor` 仍有效。
+在设置页的团队规则中展开成员的高级设置，选 Codex CLI、Grok CLI 或 Codely CLI。Codely 目录需要手动点击「读取本机模型」。可按团队统一应用，也可逐个修改。模型与推理强度都可单独留在「本机默认」。解读助理只走 DSH，agy 模拟执行不提供这两项。旧配置只写 `executor` 仍有效。
 
-| 可选字段 | Codex CLI | Grok CLI |
-| --- | --- | --- |
-| `cliModel` | `--model` | `--model` |
-| `cliReasoningEffort` | `--effort` | `--reasoning-effort` |
+| 可选字段 | Codex CLI | Grok CLI | Codely CLI |
+| --- | --- | --- | --- |
+| `cliModel` | `--model` | `--model` | `--model` |
+| `cliReasoningEffort` | `--effort` | `--reasoning-effort` | `--reasoning_effort` |
 
 留空就省略对应参数，插件不写入用户的全局 CLI 配置。下面是插件配置片段，模型 ID 以本机目录为准。
 
@@ -67,6 +69,7 @@ Grok CLI 2.0.31 的 `grok --no-auto-update models` 在测试账号列出 59 个�
 | --- | --- | --- |
 | `cliPermission` | `workspace-write` | 可选 `read-only`、`workspace-write`、`danger-full-access`。全权限在设置页须二次确认，不会自动升级。 |
 | `cliTimeoutMs` | 900000 | 单次进程超时，整数 1–86400000 毫秒。 |
+| `allowCodelyToolPolicy` | false | 仅在可信项目显式接受 Codely 工具策略的隔离风险，详见 §11.3。全权限时仍拒绝。 |
 | `allowUnsandboxedGrok` | false | Windows Grok 2.0.31 实测可写工作区外。在工作区写入档需要确认风险才运行，仍传 `--sandbox workspace`。只读档始终拦截 Windows Grok。此开关不改变 Codex。 |
 
 ---
@@ -84,6 +87,7 @@ Grok CLI 2.0.31 的 `grok --no-auto-update models` 在测试账号列出 59 个�
 8. [贡献者指南](#8-贡献者指南)
 9. [历史状态与非承诺声明](#9-历史状态与非承诺声明110)
 10. [GROK CLI 支持](#10-grok-cli-支持)
+11. [Codely CLI 接入计划](#11-codely-cli-接入计划)
 
 ---
 
@@ -921,6 +925,94 @@ GROK CLI 只有在同时满足下面条件后，才能从“规划”改成“�
 5. T-E2E-15（Grok 作 verifier）与 Windows 沙箱强制等剩余真机项有记录；未完成前不得写成完整支持。
 
 当前：两种角色均已通过验收。Grok 2.0.31 在 Windows 下明确报告无法强制沙箱，故不能宣称完整隔离。
+
+---
+
+## 11. Codely CLI 接入计划
+
+**2027-01-01，基线 `dev/cli` · `88e9826`，已实现，完成部分真机验收。** 鲸群「执行方式」已增加 **Codely CLI**。用户可以给两名成员分别选 Codex 和 Codely，由同一个协调者派工、在同一张板上交付和验收。沿用 Codex 的一次性进程、路由和写板流程，单独实现 Codely 的调用和结果提取。
+
+### 11.1 本机调研与接入取舍
+
+macOS arm64 的 PATH 同时找到 `codex-cli 0.180.0-alpha.5.1` 和 `codely 1.0.0-release.80.e1c6ef9`。后者是 Tuanjie Cowork 提供的可执行文件，安装路径含空格。下表对照 `src/cli-codex.js`、`codex exec --help`、`codely --help` 和[本机探测记录](./CLI-MODE-TEST-PLAN.zh.md#121-已执行的调研)。帮助中列出的参数只说明该版本提供入口。
+
+| 环节 | 仓库现有 Codex 路径 | Codely 实际做法 |
+| --- | --- | --- |
+| 启动与目录 | `codex exec -C <cwd> … -`，stdin 传任务 | 根命令通过进程 `cwd` 定位工作区。完整任务只走 stdin。该版本[管道说明](https://codely-docs.tuanjie.cn/using-codely/codely-cli/)和帮助声称 `-p` 会追加到管道输入，实际入口仅在问题为空时读取管道。空输入和非空输入的对照见测试记录。 |
+| 最终回答 | `--json` 输出事件，插件只读 `--output-last-message` 文件。[Codex 非交互模式](https://developers.openai.com/codex/noninteractive/) | `--output-format json` 的已观察成功信封为 `{response, stats}`。本版错误信封另有 `error`。只采纳单文档的 `response`。 |
+| 权限 | `-s <权限> -c approval_policy=never` | `-s/--sandbox` 是布尔开关，`-c` 表示 checkpointing。协作、审批、路径边界需分开指定，见 §11.3。[Codely 命令行参数](https://codely-docs.tuanjie.cn/features-introduction/command-line-arguments/) |
+| 模型 | `debug models`，`--model` 与 `--effort` | 目录命令 `codely --cmd "/model list"` 查询当前 provider。覆盖参数是 `--model` 和 `--reasoning_effort`。未登录时目录查询可能等待设备授权。[内置命令](https://codely-docs.tuanjie.cn/features-introduction/commands/) |
+| 会话与认证 | 每次 `--ephemeral`，按需传 `CODEX_HOME` | 未见等价的临时会话参数。每次新建进程且不传续聊参数，此前实测有自动保存痕迹。插件不清理 CLI 的历史、日志或项目配置。自定义主目录使用 [`CODELY_CLI_HOME`](https://codely-docs.tuanjie.cn/features-introduction/settings/)。 |
+
+### 11.2 用户配置与执行路径
+
+下例使用可信项目的只读工具策略。只设置成员的 `executor` 即使用本机默认模型和推理强度。`example-model` 是示例占位符，正式使用时须来自对应目录。
+
+```yaml
+allowCodelyToolPolicy: true
+cliPermission: read-only
+verifierRoute:
+  executor: codex
+rules:
+  - id: codely-check
+    name: 文件核对
+    keywords: [核对样本]
+    workers:
+      - name: reader
+        brief: 读取 seed.txt 并报告其中的标记
+        executor: codely
+      - name: checker
+        role: auditor
+        brief: 独立检查样本格式
+        executor: codely
+        cliModel: example-model
+        cliReasoningEffort: low
+```
+
+- 开放 `worker`、`verifier`、`auditor`。规则成员用扁平字段，`swarm_assign` 用 `workers[].route` 和 `verifier_route`，角色默认值用 `verifierRoute`、`auditorRoute`。显式路由整体替换提案或默认值，`{"executor":"codely"}` 会清除先前的模型和强度。保存的板上路由用于再唤醒与验收交接。
+- 拒绝混入 DSH 的 `provider/model/reasoningEffort`。保留 DSH 授权、黑名单和旧板回放行为。协调者、解读助理、监控者仍用 DSH。CLI 不支持私信、原地换模、隔离工作树、重启续跑或打开子会话。
+- 每次唤醒只调用一次 `createCodelyExecutor().invoke(request, signal)`。沿用 `cliPrompt` 的任务、简报号、负责路径、验收项、帖子与指定报告。目录按会话目录解析，成员 `cwd` 优先，其次为待验成员 `cwd`。不启动 `codely swarm`、`serve`、ACP、Goal 或交互界面，不注册 DSH 模型提供商。
+
+### 11.3 适配器与权限
+
+新增 `src/cli-codely.js`，提供 `probeCodely`、`buildCodelyInvocation`、`parseCodelyEnvelope` 和 `createCodelyExecutor`。通过 `resolveCliBinary` 优先解析宿主的 `WHALE_CODELY_BIN`，否则查 PATH 的 `codely`。显式覆盖无效即报错，不换程序。`options()` 对 Codely 仅查可执行文件，不发起登录、查目录或推理。设置页的可用标记只表示已找到程序，不能保证登录有效或额度充足。
+
+**权限决策。** 本机可重复验证工具列表，但当前环境禁止嵌套启动系统沙箱，无法证明对外部路径和符号链接的强制隔离。因此默认禁止 Codely 派工。只有用户在访问设置中确认风险，或在可信 profile 中显式设置 `allowCodelyToolPolicy: true`，才启用下表策略。该确认独立于 `allowUnsandboxedGrok`，不会移除 `--sandbox`。需要强制文件隔离的项目应保持关闭。
+
+| 鲸群权限 | Codely 参数 | 本版工具观察 |
+| --- | --- | --- |
+| `read-only` | `--collaboration-mode ask --approval-mode default`，额外排除 `replace,write_file` | `glob,read_file,search_file_content` |
+| `workspace-write` | 仅 worker 使用 `--collaboration-mode default --approval-mode auto_edit`。验收员和审计员仍用只读参数。 | worker 另有 `replace,write_file`，会自动批准文件编辑。 |
+| `danger-full-access` | 派工前拒绝 | 没有采用未经验证的全权限映射。 |
+
+每次任务都传 `--output-format json --sandbox --path-policy strict`，禁用 UPM、代理、自动记忆编辑、遥测、自动续问、实验技能和程序工具调用。指定空扩展选择和 MCP 名单，排除 Shell、联网、历史、目标、定时任务等内置工具。实际清单由 `buildCodelyInvocation` 统一生成。不能运行的命令要如实记为 `not_run` 或 `unverified`。发现沙箱启动失败不会撤掉限制重试。工具列表无法证明项目设置、扩展、钩子、`CODELY.md` 或 CLI 自身读写受相同限制。
+
+### 11.4 目录、认证和结果校验
+
+**模型选择。** `cliModel` 复用 `isCliModelId`。`cliReasoningEffort` 在本版帮助中列出 `minimal / low / medium / high / xhigh / max`，这是参数范围，具体模型可能不支持。各字段留空即省略对应参数。两项都空时执行路径不请求目录，不写用户配置。
+
+- 打开设置页和切换执行器只检查安装情况。点击「读取本机模型」才调用 `models({executor:"codely"})`。刷新和重试可传 `refresh:true`。CLI 的 `--cmd "/model list"` 与 `--sandbox` 互斥，目录命令不包含任务。去掉 ANSI 后，只解析 `Available Models (N):` 后的计数列表，剥离 `○ / ●` 和 `(current)`，校验并去重。无法识别时保留已存值，允许清空重选。
+- 目录查询限时 15 秒。按工作目录、程序路径和 CLI 主目录分缓存，合并并发查询。成功缓存 60 秒，失败可重试，最后一名等待者取消后终止查询。设置页使用宿主目录，执行在成员实际目录复核。显式选项由 `assertCatalogSelection` 检查，失效不会改用默认模型。执行前再次检查本机程序与权限。
+- 复用 `sanitizeCliEnv`，保留可选 `CODELY_CLI_HOME`，固定设置 `NO_BROWSER=1`。本机 CLI 自行管理登录与模型服务配置。插件不读取认证文件，不传密钥、请求头、认证方式或服务地址。分块检测设备授权等待和沙箱失败，终止进程树，只返回固定提示。原始输出、授权 URL 和验证码不进入错误日志或板面。
+
+**终态。** 默认任务超时 15 分钟，stdout、stderr 各限 16 MiB。要求成功退出、未取消、未截断，且 stdout 恰为一个只含非空字符串 `response` 和对象 `stats` 的 JSON 文档。最终正文按 UTF-8 最多 256 KiB。只接受单个报告或验收 JSON 对象，可带一层 JSON 代码围栏。多文档、重复顶层键、错误或未知信封、日志拼接全部拒绝。`finishCliRun → parseCliResult → report/review` 复核成员、当前简报和待验报告号。失败暂停并发脱敏通知，取消、移除、换轮后的迟到结果不落板，不回滚文件。
+
+**多成员交接。** 替补验收员继承完整路由，接管帖按报告号排序，逐份重放原证据。后到的报告不会自动重试失败的 CLI 验收。公开点名后启动新进程。headless 在协调者和原生子成员停轮时等待本轮后续验收，包含 `changes` 触发的重报。
+
+### 11.5 实施顺序与完成标准
+
+每项对应[测试计划 §12](./CLI-MODE-TEST-PLAN.zh.md#12-codely-cli-测试计划)。C1–C4 已接通。C0 和 C5 的真机缺口仍是发布前待验项。
+
+| 阶段 | 改动和完成条件 | 验收 |
+| --- | --- | --- |
+| C0 · 取样 | 已完成无账号探测，登录后已核对模型目录及纯 stdin 只读报告中的文件标记。长任务首尾标记、文件边界与历史留存仍待核对。只保存脱敏的最小样本。 | §12.1、E01–E02 |
+| C1 · 路由 | 同步 `src/config.js`、`src/cli-mock.js`、`src/board.js`、`src/tools.js` 的白名单、schema、提示及 `src/cli-models.js` 校验。`index.js` 已有字符串字段，验证真实宿主配置往返。旧板与旧配置不增字段。 | 01–03 |
+| C2 · 进程 | 实现 `src/cli-codely.js` 和必要的 `src/cli-runner.js` 检测钩子。覆盖二进制解析、候选参数、权限拒绝、脱敏、输出解析与进程树清理。 | 04–09 |
+| C3 · 运行时 | `src/runtime.js` 注册真实执行器，替换 `assertCliReady` 中“非 Codex 即 Grok”的分支。复用 `cliRuns`、`waitForCliRuns`、失败暂停和重启处理。`src/remote.js` 返回 `mock:false` 及可用性原因。 | 10–13、E03–E05 |
+| C4 · 目录与界面 | `src/cli-catalog.js` 和 `src/remote.js` 显式识别 Codely。`lib/client.js` 补执行器选项、中英文提示、团队应用、角色默认值、目录重试和成员操作。旧宿主未声明支持时不提供新的 Codely 选项。 | 14–16、E06 |
+| C5 · 放行 | 宿主 Chrome 回归 44/44 通过。Node 测试宿主四轮只读样本中三轮签收通过，Codex → Codely 首轮未签收，原因未定位。待补真实 DSH Web 与收队、Edge、Windows、权限边界和完整 E01–E06。 | [§12.5](./CLI-MODE-TEST-PLAN.zh.md#125-回归与放行) |
+
+若需回退，先停止在途任务，将受影响规则和角色默认值改到已验证的执行方式，另行核对文件改动。旧版会拒绝 `codely` 枚举，降级前保留原配置和板记录，并结束使用该路由的轮次。禁止替换历史成员身份或自动转派。
 
 ---
 

@@ -1,16 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { cliSelection } from './cli-models.js'
-import { CLI_PERMISSIONS } from './cli-mock.js'
+import { CLI_EXECUTORS, CLI_PERMISSIONS, isCliExecutor, isCliRoute } from './cli-mock.js'
 import { validAlias } from './alias.js'
 import { DEFAULT_MAX_WORKERS_PER_ROUND, DEFAULT_QUIET_MS, LIMITS, blockedModelKey,
   missingRouteField, sanitizeDisplayName } from './config-policy.js'
-
-// CLI 执行方式（executor）维度：dsh 是缺省执行路径，不写入路由；codex/agy/grok 是 CLI 路由。
-// 注意：不要把这些判定放进 config-policy.js —— 它会被 tools/sync-wire.mjs 原样内嵌进
-// lib/client.js，改动会让未同步的 client 在 npm run check 里报 stale；那不属于本切片。
-const CLI_EXECUTORS = Object.freeze(['codex', 'agy', 'grok'])
-const isCliExecutor = value => typeof value === 'string' && CLI_EXECUTORS.includes(value)
-const isCliRoute = route => route !== null && typeof route === 'object' && isCliExecutor(route.executor)
 
 export { CLI_EXECUTORS, DEFAULT_MAX_WORKERS_PER_ROUND, DEFAULT_QUIET_MS, LIMITS, isCliExecutor, isCliRoute, sanitizeDisplayName }
 
@@ -53,10 +46,9 @@ function optionalText(target, key, value, field, max) {
  */
 function executorField(value, field) {
   if (value === undefined || value === null) return ''
-  if (typeof value !== 'string') fail(`${field} must be one of dsh, codex, agy or grok.`)
-  const executor = value.trim()
-  if (!executor || executor === 'dsh') return ''
-  if (!isCliExecutor(executor)) fail(`${field} must be one of dsh, codex, agy or grok.`)
+  const executor = typeof value === 'string' ? value.trim() : value
+  if (executor === '' || executor === 'dsh') return ''
+  if (!isCliExecutor(executor)) fail(`${field} must be one of dsh, ${CLI_EXECUTORS.join(', ')}.`)
   return executor
 }
 
@@ -82,6 +74,10 @@ function normalizeWorker(input, path) {
   const nestedRoute = isObject(input.route) ? input.route : undefined
   const rawExecutor = input.executor !== undefined ? input.executor : nestedRoute?.executor
   const executor = executorField(rawExecutor, `${path}.executor`)
+  if (input.executor !== undefined && nestedRoute?.executor !== undefined
+    && executor !== executorField(nestedRoute.executor, `${path}.route.executor`)) {
+    fail(`${path}: conflicting executor values.`)
+  }
   const nestedMixed = nestedRoute && ['provider', 'model', 'reasoningEffort'].some(key => {
     const value = nestedRoute[key]
     return value !== undefined && value !== null && value !== '' && String(value).trim() !== ''
@@ -89,6 +85,7 @@ function normalizeWorker(input, path) {
   const overrides = selection(executor, { ...nestedRoute, ...input }, path)
   let routeFields
   if (executor) {
+    if (input.isolated || nestedRoute?.isolated) fail(`${path}: CLI members do not support isolated worktrees.`)
     if (provider || model || reasoningEffort || nestedMixed) {
       fail(`${path}: executor "${executor}" cannot be combined with provider, model or reasoningEffort. Use either a CLI executor or a DSH route.`)
     }
@@ -236,9 +233,10 @@ export function normalizeConfig(input) {
     }
     config.cliTimeoutMs = input.cliTimeoutMs
   }
-  if (input.allowUnsandboxedGrok !== undefined) {
-    if (typeof input.allowUnsandboxedGrok !== 'boolean') fail('allowUnsandboxedGrok must be boolean.')
-    config.allowUnsandboxedGrok = input.allowUnsandboxedGrok
+  for (const key of ['allowUnsandboxedGrok', 'allowCodelyToolPolicy']) {
+    if (input[key] === undefined) continue
+    if (typeof input[key] !== 'boolean') fail(key + ' must be boolean.')
+    config[key] = input[key]
   }
   for (const field of ['narratorRoute', 'verifierRoute', 'auditorRoute']) {
     const route = normalizeRoleRoute(input[field], field, blockedModels)

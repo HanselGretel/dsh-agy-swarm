@@ -633,3 +633,83 @@ test('saved CLI choices survive catalog failures and can be cleared or retried',
   assert.equal(calls.at(-1)[0].executor, 'codex')
   assert.equal(calls.at(-1)[1], true)
 })
+
+test('Codely is opt-in, remains absent on legacy hosts and manually loads, retries and clears model choices', async () => {
+  const value = { executor: 'codely', cliModel: 'saved', cliReasoningEffort: 'xhigh' }
+  const config = { ...legacyConfig(), verifierRoute: value, auditorRoute: value }
+  const options = { ...configurationOptions(), executors: [{ id: 'codely', available: true, mock: false }] }
+  assert.equal(pure.validateConfig(config, pure.fallbackExecutors()).filter(issue => issue.code === 'unknownExecutor').length, 2)
+  assert.equal(pure.formatRouteLabel(value), 'CLI: codely · saved · xhigh')
+  const member = { started: true, state: 'waiting', role: 'verifier', route: value }
+  assert.equal(pure.canOpenChildSession(member), false)
+  assert.equal(pure.canTellMember(member), false)
+  for (const lang of ['zh', 'en']) {
+    const calls = [], changes = []
+    const ui = createHarness(undefined, lang)
+    const catalog = { models: {}, info: {} }
+    const executors = pure.prepareOptions(options, lang).executors
+    assert.equal(executors[0].label, 'Codely CLI')
+    const render = () => ui.renderWith(ui.components.RouteFields, {
+      value, catalog, executors, onChange: next => changes.push({ ...next }), providers: [],
+      loadModels: (query, refresh) => calls.push([query.executor, refresh]), loadModelInfo() {},
+    })
+    const field = path => ui.findAll(ui.tree, node => node.props?.path === path)[0].props
+    render()
+    assert.equal(calls.length, 0)
+    assert.match(field('executor').hint, lang === 'zh' ? /历史/ : /History/)
+    assert.equal(field('cliModel').value, 'saved')
+    field('cliModel').hint.props.onClick()
+    assert.deepEqual(calls, [['codely', false]])
+    const key = pure.cliCatalogKey('codely')
+    catalog.models[key] = { status: 'error', error: 'private raw error' }
+    render()
+    assert.equal(field('cliReasoningEffort').value, 'xhigh')
+    assert.doesNotMatch(ui.text(ui.tree), /private/)
+    ui.findAll(ui.tree, n => n.type?.name === 'Button')[0].props.onClick()
+    assert.deepEqual(calls.at(-1), ['codely', true])
+    catalog.models[key] = { status: 'ready', data: [{ id: 'new-model' }], efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] }
+    render()
+    assert.ok(field('cliModel').warning)
+    assert.equal(field('cliReasoningEffort').children.filter(Boolean).length, 7)
+    field('cliModel').onChange('new-model')
+    field('cliReasoningEffort').onChange('')
+    field('executor').onChange('codex')
+    assert.deepEqual(changes, [{ ...value, cliModel: 'new-model' }, { executor: 'codely', cliModel: 'saved' }, { executor: 'codex' }])
+    executors[0].available = false
+    executors[0].reason = 'Codely unavailable'
+    render()
+    assert.equal(field('executor').warning, 'Codely unavailable')
+    assert.equal(field('cliModel').hint, '')
+    ui.unmount()
+  }
+
+  let accepted = false, saved
+  const ui = createHarness(async (key, args) => {
+    if (key === 'options') return options
+    if (key === 'config') return { config: saved ?? config }
+    if (key === 'saveConfig') { saved = structuredClone(args.config); return { config: saved } }
+    throw new Error('unexpected call')
+  }, 'zh', () => accepted)
+  ui.renderSettings()
+  const refresh = () => ui.flush(ui.components.SettingsPage, {})
+  await refresh()
+  const checkbox = () => ui.findAll(ui.tree, n => n.props?.path === 'allowCodelyToolPolicy')[0].props.children[0].props
+  checkbox().onChange({ target: { checked: true } })
+  await refresh()
+  assert.equal(checkbox().checked, false)
+  accepted = true
+  checkbox().onChange({ target: { checked: true } })
+  await refresh()
+  await ui.button('保存配置').props.onClick()
+  assert.equal(saved.allowCodelyToolPolicy, true)
+  assert.deepEqual(saved.verifierRoute, value)
+  assert.deepEqual(saved.auditorRoute, value)
+  ui.renderSettings()
+  await refresh()
+  assert.equal(checkbox().checked, true)
+  checkbox().onChange({ target: { checked: false } })
+  await refresh()
+  await ui.button('保存配置').props.onClick()
+  assert.equal(saved.allowCodelyToolPolicy, false)
+  ui.unmount()
+})

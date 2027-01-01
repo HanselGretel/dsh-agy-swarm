@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { namePattern, validAlias } from './alias.js'
 import { briefOf, briefVersion, currentPass, currentReport, deliveryFacts, indexHistory, recordedVerdict, reviewOf, revisionPrefix } from './facts.js'
 import { cliRouteLabel, cliSelection } from './cli-models.js'
-import { isCliExecutor } from './config.js'
+import { CLI_EXECUTORS, isCliExecutor } from './config.js'
 
 export const EVENT = 'plugin:dsh-agy-swarm/change'
 export const WORKTREE = 'plugin:worktree/created'
@@ -12,7 +12,7 @@ export const LEAD = 'coordinator'
 export const MONITOR = 'monitor'
 const nameSchema = z.string().regex(namePattern)
 // 路由既可以是旧 DSH 形状 { provider, model, reasoningEffort? }，也可以是 CLI 形状
-// { executor: 'codex' | 'agy' | 'grok' }。旧板没有 executor 字段照常回放；混用字段/未知 executor
+// { executor, cliModel?, cliReasoningEffort? }。旧板没有 executor 字段照常回放；混用字段/未知 executor
 // 在这里同样被拒绝，避免投影把非法路由悄悄当成 DSH。
 const routeSchema = z.object({
   provider: z.string().optional(),
@@ -20,7 +20,7 @@ const routeSchema = z.object({
   reasoningEffort: z.string().optional(),
   cliModel: z.string().optional(),
   cliReasoningEffort: z.string().optional(),
-  executor: z.enum(['dsh', 'codex', 'agy', 'grok']).optional(),
+  executor: z.enum(['dsh', ...CLI_EXECUTORS]).optional(),
 }).superRefine((route, ctx) => {
   try { cliSelection(route.executor, route) }
   catch (error) { ctx.addIssue({ code: 'custom', message: error.message }) }
@@ -232,7 +232,7 @@ function copyRoute(route) {
     return rest
   }
   if (!isCliExecutor(executor)) {
-    throw new Error(`Invalid route executor "${String(executor)}": expected dsh, codex, agy or grok.`)
+    throw new Error(`Invalid route executor "${String(executor)}": expected dsh, ${CLI_EXECUTORS.join(', ')}.`)
   }
   const mixed = ['provider', 'model', 'reasoningEffort'].some(key => {
     const value = route[key]
@@ -582,10 +582,13 @@ export function retire(board, m, options = {}) {
     })]
     delta.posts.push({ ...note(LEAD, [reviewer], 'brief', brief),
       fact: { type: 'brief', memberId: delta.add[0].id, brief } })
-    for (const w of workers) {
-      delta.update.push({ id: w.id, reviewer })
-      if (w.report && w.verdict === 'pending')
-        delta.posts.push(note(LEAD, [reviewer], 'post', 'Review @' + w.name + ' report #' + w.report + '.'))
+    for (const w of workers) delta.update.push({ id: w.id, reviewer })
+    // A one-shot verifier consumes one handoff per pending report, oldest
+    // first. Assignment order can be the opposite of reporting order.
+    const pending = workers.filter(w => w.report && w.verdict === 'pending')
+    if (isCliExecutor(m.route?.executor)) pending.sort((a, b) => a.report - b.report)
+    for (const w of pending) {
+      delta.posts.push(note(LEAD, [reviewer], 'post', 'Review @' + w.name + ' report #' + w.report + '.'))
     }
   }
   return delta

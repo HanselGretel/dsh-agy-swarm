@@ -220,3 +220,26 @@ test('a CLI proposal applies only to matching names and roles, and explicit rout
   assert.deepEqual(assigned('bob'), explicit)
   assert.deepEqual(assigned('eve'), { provider: 'test', model: 'base' })
 })
+
+test('Codely candidate selection, full replacement and invalid batches use the real tool schema', async () => {
+  const selected = { executor: 'codely', cliModel: 'air', cliReasoningEffort: 'minimal' }
+  const f = harness({ policy: { auditorRoute: selected } })
+  f.getBoard().posts.push({ from: 'coordinator', kind: 'post', cliCandidates:
+    ['alice', 'bob'].map(name => ({ name, role: 'worker', route: selected })) })
+  await f.execute('swarm_assign', { workers: [
+    { name: 'alice', brief: 'First' }, { name: 'bob', brief: 'Second', route: { executor: 'codely' } },
+    { name: 'eve', role: 'auditor', brief: 'Audit' },
+  ], verifier_route: selected })
+  const assigned = name => f.calls.publish[0].add.find(member => member.name === name).route
+  for (const name of ['alice', 'eve', 'verifier']) assert.deepEqual(assigned(name), selected)
+  assert.deepEqual(assigned('bob'), { executor: 'codely' })
+  assert.equal(f.calls.validateRoute.length, 0)
+  assert.equal(f.calls.resolveDefaultRoute, 0)
+  for (const extra of [{ route: { ...selected, provider: 'dsh' } }, { route: selected, isolated: true },
+    { route: { ...selected, cliReasoningEffort: 'ultra' } }]) {
+    await assert.rejects(f.execute('swarm_assign', { workers: [
+      { name: 'valid', brief: 'Check', route: selected }, worker(extra),
+    ] }), /cannot be combined|isolated worktrees|cliReasoningEffort/)
+  }
+  assert.equal(f.calls.publish.length, 1)
+})

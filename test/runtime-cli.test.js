@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { resolve } from 'node:path'
+import { codelyFixture } from './fixtures/codely-fixture.mjs'
 import { command } from '../index.js'
 import { byName, finish, message, note, plan, projection, report, retire, review } from '../src/board.js'
 import { createCliMock, mockReportFor } from '../src/cli-mock.js'
@@ -8,7 +9,7 @@ import { pendingForMember, recoveryTicket } from '../src/delivery.js'
 import { SwarmRuntime } from '../src/runtime.js'
 import { registerSwarmTools, switchModel } from '../src/tools.js'
 
-function fixture(t, { cliMock = createCliMock(), config = {}, headless = false } = {}) {
+function fixture(t, { cliMock = createCliMock(), config = {}, headless = false, realCli = false } = {}) {
   const session = { header: { id: 'root' } }
   const coordinatorInbox = [], sent = [], starts = [], interrupts = [], prompts = [], resolvedRoutes = []
   const root = { id: 'root', session, status: 'idle', model: { current: () => ({ provider: 'test', model: 'base' }) },
@@ -37,7 +38,7 @@ function fixture(t, { cliMock = createCliMock(), config = {}, headless = false }
     state = projection.apply(state, { seq: seq++, type, ignorable: true, data: structuredClone(data) })
   }
   let currentConfig = { quietMs: 60_000, autoAssign: true, narrator: false, blockedModels: [], maxWorkersPerRound: 8, rules: [], ...config }
-  const rt = new SwarmRuntime(ctx, { stateOf: () => state }, 60_000, write, () => currentConfig, { cliMock, headless })
+  const rt = new SwarmRuntime(ctx, { stateOf: () => state }, 60_000, write, () => currentConfig, { cliMock: realCli ? undefined : cliMock, headless })
   rt.start(root, 'Mock CLI integration round', [])
   t.after(() => rt.dispose())
   const read = () => rt.board(root)
@@ -570,4 +571,230 @@ test('configured proposals retain per-member CLI choices through real assignment
   }
   gate.resolve()
   await waitFor(() => workers.every(w => byName(read(), w.name).report))
+})
+
+const codely = { executor: 'codely' }
+const selectedCodely = { ...codely, cliModel: 'sample', cliReasoningEffort: 'xhigh' }
+
+function codelyRound(t, config = {}) {
+  const program = codelyFixture(t)
+  const f = fixture(t, { realCli: true, headless: true, config: {
+    allowCodelyToolPolicy: true, cliTimeoutMs: 6000, ...config,
+  } })
+  f.ctx.get = key => key === 'workingDirectory' ? { get: () => program.dir } : undefined
+  const join = () => f.rt.waitForCliRuns(f.root, new AbortController().signal)
+  return { ...f, ...program, join }
+}
+
+test('real Codely registration runs worker, auditor and verifier through changes and pass before headless returns', async t => {
+  const f = codelyRound(t)
+  f.hold('hold-review')
+  f.hold('redo')
+  f.rt.agentStatus(f.root, 'running')
+  await f.publish(plan(f.read(), { workers: [
+    { name: 'writer', brief: 'Read the sample.', cwd: 'one', owns: ['seed.txt'], route: selectedCodely },
+    { name: 'inspector', role: 'auditor', cwd: 'one', brief: 'Audit the sample.', route: selectedCodely },
+  ], verifier_route: selectedCodely }, defaultRoute))
+  let complete = false
+  const joined = f.join().then(() => { complete = true })
+  await waitFor(() => f.calls().some(call => call.name === 'verifier'), 'first review')
+  assert.equal(complete, false)
+  f.release('hold-review')
+  await joined
+  const board = f.read()
+  const reports = board.posts.filter(p => p.kind === 'report' && p.from === 'writer')
+  const reviews = board.posts.filter(p => p.kind === 'review')
+  assert.equal(reports.length, 2)
+  assert.deepEqual(reviews.map(p => p.fact.reportNo), reports.map(p => p.no))
+  assert.deepEqual(reviews.map(p => p.fact.verdict), ['changes', 'pass'])
+  assert.equal(byName(board, 'writer').verdict, 'pass')
+  assert.ok(byName(board, 'inspector').report)
+  assert.equal(f.starts.length + f.sent.length + f.resolvedRoutes.length, 0)
+  assert.equal(f.rt.cliRuns.size, 0)
+  assert.equal(f.calls().filter(call => call.catalog).length, 1)
+  const tasks = f.calls().filter(call => !call.catalog)
+  assert.equal(tasks.length, 5)
+  for (const { argv, cwd, prompt, name } of tasks) {
+    assert.equal(cwd, 'one')
+    assert.deepEqual(argv.slice(-4), ['--model', 'sample', '--reasoning_effort', 'xhigh'])
+    assert.equal(argv.includes('auto_edit'), name === 'writer')
+    assert.match(prompt, /"codely"/)
+    assert.doesNotMatch(prompt, /mock mode/)
+  }
+  assert.match(tasks.filter(c => c.name === 'writer')[1].prompt, /Fix the sample/)
+  assert.match(f.coordinatorInbox.at(-1).content.map(b => b.text).join(''), /\[pass\]/)
+  f.rt.close(f.root, board, finish(board, 'File checked'))
+})
+
+test('retiring a Codely verifier with two pending DSH reports replays each original in report order and its own cwd', async t => {
+  const f = codelyRound(t)
+  f.hold('hold-review')
+  await f.publish(plan(f.read(), { workers: ['one', 'two'].map(name => ({
+    name, brief: 'Check ' + name, cwd: name,
+  })), verifier_route: selectedCodely }, defaultRoute))
+  for (const name of ['two', 'one']) {
+    const w = byName(f.read(), name)
+    f.rt.change(f.root, f.read().id, report(f.read(), w, 'Original evidence ' + name, w.briefNo))
+  }
+  await f.rt.deliver(f.root, f.read().id)
+  await waitFor(() => f.calls().some(call => call.name === 'verifier'))
+  const old = f.rt.cliRuns.get(byName(f.read(), 'verifier').id)
+  await f.rt.remove(f.root, f.read(), 'verifier')
+  await old.promise
+  assert.equal(old.controller.signal.aborted, true)
+  assert.deepEqual(byName(f.read(), 'verifier-2').route, selectedCodely)
+  f.release('hold-review')
+  await f.join()
+  const reviews = f.read().posts.filter(p => p.kind === 'review')
+  assert.deepEqual(reviews.map(p => p.from), ['verifier-2', 'verifier-2'])
+  assert.deepEqual(reviews.map(p => p.fact.workerName), ['two', 'one'])
+  const calls = f.calls().filter(c => c.name === 'verifier-2')
+  assert.deepEqual(calls.map(c => c.cwd), ['two', 'one'])
+  for (const call of calls) {
+    assert.ok(call.prompt.includes('Original evidence ' + call.cwd))
+    assert.ok(call.prompt.includes('Review @' + call.cwd + ' report #'))
+    assert.doesNotMatch(call.prompt, call.cwd === 'two' ? /Review @one report/ : /Review @two report/)
+  }
+  assert.equal(f.calls().filter(c => c.catalog).length, 2)
+  assert.equal(f.interrupts.length, 0)
+})
+
+test('Codely failure and invalid final answers pause without leaking diagnostics or retrying automatically', async t => {
+  const f = codelyRound(t)
+  f.hold('offline')
+  for (const key of ['error', 'invalid', 'ambiguous', 'stale']) {
+    f.hold(key)
+    const worker = { name: key, brief: 'Inspect the file', route: codely }
+    await f.publish(plan(f.read(), { workers: [worker], verify: 'self' }, defaultRoute))
+    await f.join()
+    assert.equal(byName(f.read(), key).state, 'paused')
+    assert.match(byName(f.read(), key).fault, /CLI codely/)
+    f.release(key)
+  }
+  assert.equal(f.calls().length, 4)
+  assert.ok(f.calls().every(c => !c.catalog), 'both local defaults skip discovery')
+  assert.equal(f.read().posts.filter(p => ['report', 'review'].includes(p.kind)).length, 0)
+  assert.doesNotMatch(JSON.stringify(f.read()), /private|Sample from|sample\.cjs/)
+  await f.publish({ posts: [note('coordinator', ['error'], 'post', 'Read again')] })
+  await f.join()
+  assert.equal(f.read().posts.filter(p => p.kind === 'report').length, 1)
+  assert.equal(f.calls().length, 5)
+})
+
+test('wrong Codely review target and unconfirmed pass cannot sign a DSH report', async t => {
+  const f = codelyRound(t)
+  f.hold('wrong')
+  await f.publish(plan(f.read(), { workers: [{ name: 'native', brief: 'Check' }], verifier_route: codely }, defaultRoute))
+  const w = byName(f.read(), 'native')
+  await f.publish(report(f.read(), w, 'Sample report', w.briefNo))
+  await f.join()
+  assert.equal(byName(f.read(), 'verifier').state, 'paused')
+  f.release('wrong')
+  f.hold('unconfirmed')
+  await f.publish({ posts: [note('coordinator', ['verifier'], 'post', 'Try again')] })
+  await f.join()
+  assert.equal(byName(f.read(), 'verifier').state, 'paused')
+  assert.equal(byName(f.read(), 'native').verdict, 'pending')
+  assert.doesNotMatch(JSON.stringify(f.read()), /private/)
+  assert.equal(f.read().posts.filter(p => p.kind === 'review').length, 0)
+})
+
+test('Codely preflight is atomic and rechecks the opt-in and permission after discovery', async t => {
+  const f = codelyRound(t, { allowCodelyToolPolicy: false, allowUnsandboxedGrok: true })
+  const assign = () => f.publish(plan(f.read(), { workers: [
+    { name: 'native', brief: 'Read' }, { name: 'reader', brief: 'Read', route: selectedCodely },
+  ] }, defaultRoute))
+  await assert.rejects(assign(), /allowCodelyToolPolicy/)
+  f.getConfig().allowCodelyToolPolicy = true
+  f.getConfig().cliPermission = 'danger-full-access'
+  await assert.rejects(assign(), /read-only or workspace-write/)
+  assert.equal(f.starts.length, 0)
+  assert.equal(f.calls().length, 0)
+  f.getConfig().cliPermission = 'workspace-write'
+  f.hold('hold-catalog')
+  await assign()
+  await waitFor(() => f.calls().length === 1)
+  f.getConfig().allowCodelyToolPolicy = false
+  f.release('hold-catalog')
+  await f.join()
+  assert.match(byName(f.read(), 'reader').fault, /allowCodelyToolPolicy/)
+  f.getConfig().allowCodelyToolPolicy = true
+  f.hold('hold-catalog')
+  await f.publish(plan(f.read(), { workers: [{ name: 'another', cwd: 'two', brief: 'Read', route: selectedCodely }] }, defaultRoute))
+  await waitFor(() => f.calls().length === 2)
+  f.getConfig().cliPermission = 'read-only'
+  f.release('hold-catalog')
+  await f.join()
+  assert.match(byName(f.read(), 'another').fault, /permissions changed/)
+  assert.ok(f.calls().every(c => c.catalog))
+})
+
+test('Codely discovery retries failures, rejects removed models, coalesces per cwd and expires successful reads', async t => {
+  const f = codelyRound(t)
+  const assign = async (name, route) => {
+    await f.publish(plan(f.read(), { verify: 'self', workers: [{ name, brief: 'Read', route }] }, defaultRoute))
+    await f.join()
+  }
+  f.hold('offline')
+  await assign('effort', { ...codely, cliReasoningEffort: 'max' })
+  assert.equal(byName(f.read(), 'effort').state, 'paused')
+  f.release('offline')
+  await assign('removed', { ...codely, cliModel: 'retired-model' })
+  assert.match(byName(f.read(), 'removed').fault, /unavailable/)
+  assert.equal(f.calls().length, 2)
+  assert.ok(f.calls().every(c => c.catalog))
+  const list = refresh => f.rt.cliCatalog('codely', { cwd: f.dir, refresh })
+  await list(false)
+  assert.equal(f.calls().length, 2)
+  await Promise.all([list(true), list(true)])
+  assert.equal(f.calls().length, 3)
+  for (const entry of f.rt.cliCatalogs.values()) entry.until = 0
+  await list(false)
+  assert.equal(f.calls().length, 4)
+})
+
+test('cancelling one shared discovery waiter leaves the other alive, closing the round cancels the last', async t => {
+  const f = codelyRound(t)
+  f.hold('hold-catalog')
+  await f.publish(plan(f.read(), { verify: 'self', workers: ['alice', 'bob'].map(name => ({
+    name, brief: 'Inspect', route: selectedCodely,
+  })) }, defaultRoute))
+  await waitFor(() => f.calls().length === 1)
+  const runs = [...f.rt.cliRuns.values()]
+  await f.rt.remove(f.root, f.read(), 'alice')
+  await waitFor(() => [...f.rt.cliCatalogs.values()][0]?.users === 1)
+  assert.equal([...f.rt.cliCatalogs.values()][0].controller.signal.aborted, false)
+  f.rt.close(f.root, f.read(), { phase: 'stopped' })
+  f.rt.start(f.root, 'New round', [])
+  await Promise.all(runs.map(r => r.promise))
+  assert.equal(f.rt.cliCatalogs.size, 0)
+  f.release('hold-catalog')
+  await f.publish(plan(f.read(), { verify: 'self', workers: [{ name: 'bob', brief: 'New brief', route: codely }] }, defaultRoute))
+  await f.join()
+  assert.equal(f.calls().length, 2)
+  assert.equal(f.read().posts.filter(p => p.kind === 'report').length, 1)
+  assert.doesNotMatch(JSON.stringify(f.read()), /paused|Inspect/)
+})
+
+test('a second report queues behind a paused CLI verifier until an explicit new instruction', async t => {
+  const f = codelyRound(t)
+  await f.publish(plan(f.read(), { workers: ['one', 'two'].map(name => ({ name, brief: 'Read' })),
+    verifier_route: codely }, defaultRoute))
+  const submit = name => {
+    const w = byName(f.read(), name)
+    return f.publish(report(f.read(), w, 'Original evidence ' + name, w.briefNo))
+  }
+  f.hold('error')
+  await submit('one')
+  await f.join()
+  f.release('error')
+  await submit('two')
+  await f.join()
+  assert.equal(byName(f.read(), 'verifier').state, 'paused')
+  assert.equal(f.calls().length, 1)
+  assert.equal(f.read().posts.filter(p => p.kind === 'review').length, 0)
+  await f.publish({ posts: [note('coordinator', ['verifier'], 'post', 'Resume verification')] })
+  await f.join()
+  assert.equal(f.calls().length, 3)
+  assert.deepEqual(f.read().posts.filter(p => p.kind === 'review').map(p => p.fact.workerName), ['one', 'two'])
 })

@@ -134,7 +134,13 @@ npm test
 node --loader ./tools/test-loader.mjs --test test/cli-*.test.mjs test/runtime-cli.test.js test/tools-cli.test.js
 ```
 
-自动化测试使用临时程序、替身和真实讨论板投影，无需账号。仅 agy 默认使用 Mock。`WHALE_CLI_MOCK_RESULT` 和 `WHALE_CLI_MOCK_DELAY_MS` 不会把 Codex / Grok 切回 Mock。
+自动化测试使用临时程序、替身和真实讨论板投影，无需账号。仅 agy 默认使用 Mock。`WHALE_CLI_MOCK_RESULT` 和 `WHALE_CLI_MOCK_DELAY_MS` 不会把 Codex / Grok / Codely 切回 Mock。
+
+Codely 的[实现与限制](docs/CLI-MODE-PLAN.zh.md#11-codely-cli-接入计划)及[分层验证记录](docs/CLI-MODE-TEST-PLAN.zh.md#125-回归与放行)分开记录。`test/cli-codely.test.mjs` 测试本机协议。离线回归中，`test/runtime-cli.test.js` 和 `test/apply.test.js` 把 `WHALE_CODELY_BIN` 指向临时程序，经过真实注册、目录和进程路径验证交接、返工、取消和 headless 等待，不需要登录。`test/contract.test.js` 检查宿主配置。
+
+浏览器验收运行 `npm run test:browser`，用 `EDGE_PATH` 指定 Chromium 系浏览器。2027-01-01 隔离沙箱内浏览器启动受限，宿主使用 Google Chrome 实跑 44 项全部通过。按实际浏览器记录结果，不能据用例名计为 Microsoft Edge 或真实 DSH Web 验收。
+
+[无账号探测](docs/CLI-MODE-TEST-PLAN.zh.md#122-样本与复现方法)只在独立临时目录运行。登录后用[真机剧本](docs/CLI-MODE-TEST-PLAN.zh.md#124-登录后真机剧本)。确认测试账号、可信目录和 `allowCodelyToolPolicy`，避免在日常项目测试。纯 stdin 是该版本实际读取完整问题的入口。不要附加 `-p`，也不要输出设备授权内容、原始回答或历史记录。
 
 模型选择回归时，先将同一团队的两个 Codex 成员配置成不同模型和推理等级。保存后重开，检查各成员选项、切换模型后无效等级的清除和按原名派工的实际参数。再用 Grok 成员和空配置 Codex 验收员检查反向链路。分别清空模型、推理强度和两者，确认没有残留参数，不改动全局配置。目录读取失败时应保留旧值并可重试。
 

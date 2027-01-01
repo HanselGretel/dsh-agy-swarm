@@ -1,10 +1,10 @@
 import { cliSelection } from './cli-models.js'
 
-// Deterministic, in-process mock for the CLI executors (codex / agy / grok).
+// Deterministic, in-process mock for the CLI executors.
 //
 // Nothing in this module spawns a process, touches the network, reads the
 // workspace or requires a login: it is the replaceable "invoke" layer behind
-// the runtime's CLI-member branch. Grok and Codex use the same contract:
+// the runtime's CLI-member branch. Real executors use the same contract:
 //
 //   executor.invoke(request, signal) -> Promise<{ ok, finalText, exitCode, ... }>
 //
@@ -12,7 +12,7 @@ import { cliSelection } from './cli-models.js'
 // validates that text with parseCliResult() and writes the board only through
 // the existing board.js gates.
 
-export const CLI_EXECUTORS = Object.freeze(['codex', 'agy', 'grok'])
+export const CLI_EXECUTORS = Object.freeze(['codex', 'agy', 'grok', 'codely'])
 export const CLI_MOCK_MARKER = '[mock-cli]'
 export const CLI_PERMISSIONS = Object.freeze(['read-only', 'workspace-write', 'danger-full-access'])
 export const DEFAULT_CLI_PERMISSION = 'workspace-write'
@@ -24,10 +24,10 @@ const CHECK_KEYS = new Set(['command', 'result', 'output', 'evidenceRef'])
 const VERIFICATION_KEYS = new Set(['claim', 'method', 'command', 'observed', 'outcome'])
 
 export function isCliExecutor(value) {
-  return value === 'codex' || value === 'agy' || value === 'grok'
+  return CLI_EXECUTORS.includes(value)
 }
 
-/** True only for the frozen CLI route shape { executor: 'codex' | 'agy' | 'grok', ... }. */
+/** True only for routes with a known CLI executor. */
 export function isCliRoute(route) {
   return route !== null && typeof route === 'object' && !Array.isArray(route) && isCliExecutor(route.executor)
 }
@@ -44,7 +44,7 @@ export function assertCliRouteShape(route) {
   }
   const executor = route.executor
   if (!isCliExecutor(executor)) {
-    throw new Error(`Unknown CLI executor "${String(executor)}". Supported executors: codex, agy, grok.`)
+    throw new Error(`Unknown CLI executor "${String(executor)}". Supported executors: ${CLI_EXECUTORS.join(', ')}.`)
   }
   const mixed = ['provider', 'model', 'reasoningEffort'].filter(key =>
     typeof route[key] === 'string' ? route[key].trim() !== '' : route[key] !== undefined && route[key] !== null)
@@ -75,7 +75,7 @@ export function normalizeMemberRoute(route) {
   if (typeof route.reasoningEffort === 'string' && route.reasoningEffort.trim() !== '') out.reasoningEffort = route.reasoningEffort
   if (!out.provider || !out.model) {
     if (out.reasoningEffort) throw new Error('reasoningEffort requires an explicit provider and model.')
-    throw new Error('Supply provider and model for a DSH route, or executor "codex"/"agy"/"grok" for a CLI route.')
+    throw new Error(`Supply provider and model for a DSH route, or a CLI executor from ${CLI_EXECUTORS.join(', ')}.`)
   }
   return out
 }
@@ -85,7 +85,7 @@ export function normalizeMemberRoute(route) {
  */
 export function assertCliAvailable(executor) {
   if (!isCliExecutor(executor)) {
-    throw new Error(`Unknown CLI executor "${String(executor)}". Supported executors: codex, agy, grok.`)
+    throw new Error(`Unknown CLI executor "${String(executor)}". Supported executors: ${CLI_EXECUTORS.join(', ')}.`)
   }
   return { executor, available: true, mock: executor === 'agy' }
 }
@@ -272,6 +272,27 @@ export class CliResultError extends Error {
 }
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+// JSON.parse silently keeps the last duplicate key. For a single-document
+// protocol, count the root fields on the wire too: two responses or two
+// verdicts must not be accepted as one. JSON.parse has checked the syntax.
+export function parseCliDocument(text) {
+  if (typeof text !== 'string') throw new CliResultError('expected JSON text')
+  const value = JSON.parse(text)
+  if (!isObject(value)) throw new CliResultError('expected one JSON object')
+  let depth = 0, fields = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"') {
+      while (++i < text.length && text[i] !== '"') if (text[i] === '\\') i++
+    } else if (ch === '{' || ch === '[') depth++
+    else if (ch === '}' || ch === ']') depth--
+    else if (ch === ':' && depth === 1) fields++
+  }
+  if (fields !== Object.keys(value).length) throw new CliResultError('duplicate JSON field')
+  return value
+}
+
 const nonblank = (value, field) => {
   if (typeof value !== 'string' || !value.trim()) throw new CliResultError(`${field} requires a non-empty string`)
   return value.trim()
@@ -408,7 +429,14 @@ export function parseCliResult(text, options = {}) {
   const normalized = String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim()
   if (normalized.length > 256 * 1024) throw new CliResultError('CLI answer exceeds the size limit')
   if (!normalized) throw new CliResultError('the final answer was empty')
-  const candidates = extractCandidates(normalized)
+  let candidates
+  if (options.strict) {
+    // Codely's response is already the final answer. Do not search inside
+    // quoted transcripts, arrays, examples or competing fenced results.
+    const fence = /^```(?:json)?[ \t]*\n([\s\S]*)\n```$/i.exec(normalized)
+    try { candidates = [parseCliDocument(fence?.[1] ?? normalized)] }
+    catch { throw new CliResultError('expected one complete final JSON object') }
+  } else candidates = extractCandidates(normalized)
   const valid = []
   const failures = []
   for (const candidate of candidates) {

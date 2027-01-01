@@ -152,3 +152,16 @@ test('one distribution name across manifest, lockfile, client bundle, Typert and
   assert.ok(client.includes('id: `dsh-agy-swarm`, kind: `agy-swarm`'))
   assert.match(MODE_EVENT, /^plugin:dsh-agy-swarm\//)
 })
+
+test('host Config round-trips Codely routes, rejects conflicting executors and preserves isolation requirements', () => {
+  const route = { executor: 'codely', cliModel: 'sample', cliReasoningEffort: 'xhigh' }
+  const config = worker => new Config({ allowCodelyToolPolicy: true, verifierRoute: route, auditorRoute: route,
+    rules: [{ name: 'CLI', keywords: ['sample'], workers: [{ name: 'reader', brief: 'Check', ...worker }] }] })
+  const result = config(route)
+  assert.equal(result.allowCodelyToolPolicy, true)
+  assert.deepEqual(result.verifierRoute, route)
+  assert.deepEqual(result.auditorRoute, route)
+  assert.deepEqual(result.rules[0].workers[0], { name: 'reader', brief: 'Check', ...route })
+  assert.throws(() => config({ ...route, isolated: true }), /isolated worktrees/)
+  assert.throws(() => config({ ...route, route: { executor: 'codex' } }), /conflicting executor/)
+})

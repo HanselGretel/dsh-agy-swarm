@@ -1,7 +1,8 @@
 import { resolve } from 'node:path'
-import { listCliModels, assertCatalogSelection } from './cli-catalog.js'
+import { CLI_PROBES, listCliModels, assertCatalogSelection } from './cli-catalog.js'
 import { cliRouteLabel, cliSelection } from './cli-models.js'
-import { createCodexExecutor, probeCodex } from './cli-codex.js'
+import { createCodexExecutor } from './cli-codex.js'
+import { assertCodelyPolicy, createCodelyExecutor } from './cli-codely.js'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -16,7 +17,7 @@ import { DEFAULT_MAX_WORKERS_PER_ROUND, assertRouteAllowed, resolveAutoAssignmen
 import {
   DEFAULT_CLI_PERMISSION, assertCliAvailable, assertCliRouteShape, createCliMock, isCliRoute, normalizeMemberRoute, parseCliResult, pendingVerificationTarget,
 } from './cli-mock.js'
-import { createGrokExecutor, probeGrok } from './cli-grok.js'
+import { createGrokExecutor } from './cli-grok.js'
 
 // DSH parses user messages for slash commands. Tag injected guidance as a
 // plugin notice and strip the command so it cannot re-enter this plugin.
@@ -202,6 +203,7 @@ export class SwarmRuntime {
     this.cliMockInjected = options.cliMock !== undefined
     this.cliExecutors = {
       codex: options.cliMock ?? createCodexExecutor(),
+      codely: options.cliMock ?? createCodelyExecutor(),
       grok: options.cliMock ?? createGrokExecutor(),
       agy: options.cliMock ?? createCliMock(),
     }
@@ -301,7 +303,9 @@ export class SwarmRuntime {
       // 会让一次暂停（preset 启动失败、宿主中断耗尽）把它永久哑掉——所以按触发帖判定。
       const wakes = m.state === 'paused' && (m.role === 'narrator'
         ? (delta.posts ?? []).some(post => narratorTrigger(post, m.name))
-        : delta.posts?.some(p => ['post', 'report', 'review'].includes(p.kind) && p.to.includes(m.name)))
+        // A later worker's report must not silently retry a failed CLI verification.
+        : delta.posts?.some(p => p.to.includes(m.name) && (p.kind === 'post' || p.kind === 'review'
+          || (p.kind === 'report' && !isCliRoute(m.route)))))
       if (wakes) {
         update.unshift({ id: m.id, state: 'waiting', fault: '' })
       }
@@ -570,7 +574,7 @@ export class SwarmRuntime {
     if (!route) return
     if (isCliRoute(route)) throw new Error('Only worker, verifier and auditor can use a CLI executor.')
     if (declaresCliExecutor(route)) {
-      throw new Error(`Unknown CLI executor "${String(route.executor)}". Supported executors: codex, agy, grok.`)
+      assertCliRouteShape(route)
     }
     const target = route.executor === 'dsh' ? normalizeMemberRoute(route) : route
     this.assertRouteAuthorized(root, target)
@@ -585,9 +589,14 @@ export class SwarmRuntime {
    * existing authorization + call-config preflight unchanged.
    */
   assertCliReady(executor) {
+    assertCliAvailable(executor)
     if (this.cliMockInjected || executor === 'agy') return
-    const probe = executor === 'codex' ? probeCodex() : probeGrok()
+    const probe = CLI_PROBES[executor]()
     if (!probe.available) throw new Error(probe.reason)
+    if (executor === 'codely') {
+      const { cliPermission, allowCodelyToolPolicy } = this.policy()
+      assertCodelyPolicy(cliPermission, allowCodelyToolPolicy)
+    }
     if (executor === 'grok' && process.platform === 'win32') {
       const { cliPermission = DEFAULT_CLI_PERMISSION, allowUnsandboxedGrok } = this.policy()
       if (cliPermission === 'read-only') throw new Error('Windows Grok CLI cannot enforce read-only access.')
@@ -597,16 +606,36 @@ export class SwarmRuntime {
     }
   }
 
-  // Concurrent members share one read per executor. A failed probe is retryable.
-  cliCatalog(executor) {
-    const cached = this.cliCatalogs.get(executor)
-    if (cached && cached.until > Date.now()) return cached.promise
-    const promise = listCliModels(executor, this.lifetime.signal).catch(error => {
-      if (this.cliCatalogs.get(executor)?.promise === promise) this.cliCatalogs.delete(executor)
-      throw error
-    })
-    this.cliCatalogs.set(executor, { until: Date.now() + 60000, promise })
-    return promise
+  // Codely may use project settings. Share only within the same working
+  // directory and local installation. Keep discovery alive for other callers.
+  async cliCatalog(executor, { cwd = process.cwd(), signal = this.lifetime.signal, refresh = false } = {}) {
+    signal.throwIfAborted()
+    const key = executor === 'codely'
+      ? JSON.stringify([executor, cwd, CLI_PROBES.codely().path, process.env.CODELY_CLI_HOME, process.env.HOME])
+      : executor
+    for (const [id, entry] of this.cliCatalogs) if (entry.until <= Date.now()) this.cliCatalogs.delete(id)
+    let entry = this.cliCatalogs.get(key)
+    if (!entry || (refresh && entry.done)) {
+      const controller = new AbortController()
+      entry = { controller, users: 0, done: false, until: Infinity }
+      const stop = AbortSignal.any([controller.signal, this.lifetime.signal])
+      entry.promise = listCliModels(executor, stop, { cwd }).then(catalog => {
+        entry.done = true
+        entry.until = Date.now() + 60000
+        return catalog
+      })
+      this.cliCatalogs.set(key, entry)
+    }
+    entry.users++
+    try {
+      return await waitWithSignal(signal, () => entry.promise)
+    } finally {
+      entry.users--
+      if (entry.users === 0 && !entry.done) {
+        this.cliCatalogs.delete(key)
+        entry.controller.abort()
+      }
+    }
   }
 
   async validateMemberRoute(root, route, signal) {
@@ -678,7 +707,7 @@ export class SwarmRuntime {
     const target = pendingVerificationTarget(board, member.name)
     if (!target) return []
     const end = pending.findIndex(post => post.no === target.report)
-    if (end >= 0) return pending.slice(0, end + 1)
+    if (end >= 0) return pending.slice(0, end + 1).filter(p => p.kind !== 'report' || p.no === target.report)
     // A replacement gets a handoff post, and a retry gets a new mention. Replay
     // the original evidence without consuming a later worker's report.
     const original = board.posts.find(post => post.no === target.report && post.kind === 'report')
@@ -967,6 +996,8 @@ export class SwarmRuntime {
         + (executor !== 'agy' && !this.cliMockInjected ? '' : ' (mock mode in this build)')
         + ' runs this one-shot delivery. The board is written only from your final JSON result by the runtime; you cannot call swarm_* tools.',
       `Your public brief:\n${member.brief}`,
+      executor === 'codely' ? 'Shell execution is disabled. Do not claim to run commands. Mark unavailable checks not_run or unverified.'
+        + (member.role !== 'worker' || this.policy().cliPermission === 'read-only' ? ' Inspect only. Never edit files.' : '') : '',
       member.briefNo ? `briefNo: ${member.briefNo}` : '',
       member.owns?.length ? 'Owned paths: ' + JSON.stringify(member.owns) : '',
       member.acceptance?.length ? 'Acceptance checks: ' + JSON.stringify(member.acceptance) : '',
@@ -992,6 +1023,7 @@ export class SwarmRuntime {
     const sessionDir = this.ctx.get?.('workingDirectory')?.get(root.session) || process.cwd()
     const request = {
       executor, ...cliSelection(executor, member.route), role: member.role, permission: policy.cliPermission ?? DEFAULT_CLI_PERMISSION,
+      ...(executor === 'codely' && { allowCodelyToolPolicy: policy.allowCodelyToolPolicy }),
       timeoutMs: policy.cliTimeoutMs, cwd: resolve(sessionDir, member.cwd || target?.cwd || '.'), prompt, member, board,
     }
     this.cliRuns.set(member.id, run)
@@ -1008,8 +1040,10 @@ export class SwarmRuntime {
     run.promise = Promise.resolve()
       .then(async () => {
         if (!this.cliMockInjected && (request.cliModel || request.cliReasoningEffort)) {
-          const catalog = await waitWithSignal(signal, () => this.cliCatalog(executor))
+          const catalog = await this.cliCatalog(executor, { cwd: request.cwd, signal })
           assertCatalogSelection(request, catalog)
+        }
+        if (!this.cliMockInjected) {
           signal.throwIfAborted()
           this.assertCliReady(executor)
           if ((this.policy().cliPermission ?? DEFAULT_CLI_PERMISSION) !== request.permission) {
@@ -1040,7 +1074,7 @@ export class SwarmRuntime {
     const text = typeof result === 'string' ? result : (result.finalText ?? result.text ?? '')
     let delta
     try {
-      const contract = parseCliResult(text, { role: live.role, board, member: live })
+      const contract = parseCliResult(text, { role: live.role, board, member: live, strict: executor === 'codely' && !this.cliMockInjected })
       if (contract.type === 'review' && contract.report !== expectedReport) {
         throw new Error('CLI review does not match the delivered report.')
       }
@@ -1073,7 +1107,8 @@ export class SwarmRuntime {
     const label = executor !== 'agy' && !this.cliMockInjected ? `CLI ${executor}` : `CLI ${executor} (mock)`
     let detail
     if (phase === 'result') {
-      detail = `produced no valid result JSON (${faultText(error)}). The member is paused; no report or review was created.`
+      const reason = executor === 'codely' ? 'check the output contract and current post number' : faultText(error)
+      detail = `produced no valid result JSON (${reason}). The member is paused; no report or review was created.`
     } else if (error && typeof error === 'object' && error.ok === false) {
       const parts = []
       if (error.timedOut) parts.push('timed out')

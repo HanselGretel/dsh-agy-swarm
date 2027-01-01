@@ -3,6 +3,7 @@
 export const CLI_EFFORTS = Object.freeze({
   codex: Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']),
   grok: Object.freeze(['low', 'medium', 'high', 'xhigh']),
+  codely: Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
 })
 
 export const isCliModelId = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/.test(id)
@@ -15,10 +16,11 @@ export function cliSelection(executor, value = {}) {
   }
   const cliModel = model.trim(), cliReasoningEffort = effort.trim()
   if (!cliModel && !cliReasoningEffort) return {}
-  if (executor !== 'codex' && executor !== 'grok') {
-    throw new Error('cliModel and cliReasoningEffort require the codex or grok executor.')
+  if (typeof executor !== 'string' || !Object.hasOwn(CLI_EFFORTS, executor)) {
+    throw new Error('cliModel and cliReasoningEffort require the codex, grok or codely executor.')
   }
-  if (cliModel && (!isCliModelId(cliModel) || (executor === 'grok' && cliModel === 'default'))) {
+  if (cliModel && (!isCliModelId(cliModel) || (executor === 'grok' && cliModel === 'default')
+    || (executor === 'codely' && cliModel.includes('://')))) {
     throw new Error('Invalid cliModel. Use the exact CLI model id or leave it blank for the local default.')
   }
   if (cliReasoningEffort && !CLI_EFFORTS[executor].includes(cliReasoningEffort)) {

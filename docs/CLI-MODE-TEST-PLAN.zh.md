@@ -1,6 +1,8 @@
 # 鲸群 CLI 模式测试方案（Test Plan）
 
 > **工作区开发版 · 2027-01-01**。以下真机记录优先于 1.1.0 Mock 时代的测试基线、计划和阻塞清单。未发布。对应[接入方案](./CLI-MODE-PLAN.zh.md)与[回归命令](../TESTING.md)。
+>
+> [Codely CLI 验收记录](#125-回归与放行)已补充宿主 Chrome 回归、登录后纯 stdin 只读交付和 Node 测试宿主的四轮签收结果。真实 DSH Web、写入和系统级隔离仍待验证。
 
 ## 按成员选择模型的验收
 
@@ -49,6 +51,7 @@ Windows，代码基线 `96d97ca` 加本地改动，DSH 0.4.0-rc.2 独立 Web pro
 9. [历史基线与未执行项](#9-历史基线与未执行项110)
 10. [1.1.0 基线补测清单](#10-110-基线补测清单进展见文首)
 11. [GROK CLI 测试](#11-grok-cli-测试)
+12. [Codely CLI 测试计划](#12-codely-cli-测试计划)
 
 ---
 
@@ -655,3 +658,177 @@ Grok 的超时、取消、进程树、环境清洗复用 T-CLI-RUN 共享 runner
 - 用安装后的 `grok --help` 校准 §10.4 模板，把差异回写方案文档。不要用 `grok-build --help` 或 `agent --help` 代替。
 - Windows 上必须单独记录 `--sandbox` 是否实际限制写入；本机 Grok 2.0.31 未能强制限制写入，详见文首。
 - 最小闭环剧本同 §6.2，把 executor 换成 `grok`。
+
+---
+
+## 12. Codely CLI 测试计划
+
+对应[接入计划 §11](./CLI-MODE-PLAN.zh.md#11-codely-cli-接入计划)。目标是让同一份简报能交给本机 Codely，只有本次有效的最终回答才能上板。**§12.1–12.3 为调研、复现方法和测试矩阵，§12.4 是登录后真机剧本，§12.5 记录本轮结果。** 既有 Codex / Grok 记录不计入 Codely 验收。
+
+### 12.1 已执行的调研
+
+2027-01-01，`88e9826`，macOS 27.2.1 arm64，Node 24.24.0。探测使用临时工作目录和独立的 `HOME`、`CODELY_CLI_HOME`，未登录测试账号，未向真实模型发送任务。首次启动曾下载 ripgrep，后续探测预置本机 `rg`。真实二进制探测不加入离线 CI。
+
+| 检查 | 实际观察 | 证据边界 |
+| --- | --- | --- |
+| `codex --version`、`codex exec --help`、`codely --version`、`codely --help` | Codex `0.180.0-alpha.5.1`，Codely `1.0.0-release.80.e1c6ef9`。共享 `resolveCliBinary` 能解析含空格的 Codely 路径，错误覆盖返回 `null`。 | 只证明本机程序可发现。接入前的 `normalizeConfig` 和 `normalizeMemberRoute` 均拒绝 `codely`，现已增加对应枚举。 |
+| `--list-tools` 与[两组候选参数](./CLI-MODE-PLAN.zh.md#113-适配器与权限) | 通过 `runCli` 调用，两个进程均退出 0。`ask/default` 可见 `read_file`，未列出 `replace`、`write_file`。`default/auto_edit` 多出这两项。两组都未列出 `run_shell_command`。 | `--output-format json` 下该列表仍为文本。列表中还有网络与历史工具。没有执行文件写入或验证沙箱。 |
+| 参数校验 | `--reasoning_effort high`、`max` 配合 `--list-tools` 退出 0。`ultra` 被参数解析器拒绝，退出 1。 | 未验证任何真实模型接受强度。 |
+| 模型目录与登录 | 空主目录下 `--cmd "/model list" --output-format json` 在 stderr 发起设备授权，15 秒未结束，由探测程序终止。 | 未得到目录。不能把授权提示当列表，不能保存验证码、授权链接或完整 stderr。 |
+| 普通 `-p` 与本地模拟服务 | 空主目录下，指定本地回环测试端点并启用自定义认证后，CLI 仍要求先完成 Codely OAuth。退出 1，stdout 为空，模拟服务未收到模型请求。 | 未验证 stdin 内容、成功信封或模型输出。`tool invoke` 的帮助样例不可替代 `-p` 的真机样本。 |
+| 超时与取消 | 分别给 `--list-tools` 设置 50 ms 超时和 50 ms 后取消。共享 runner 均返回 `ok:false`、`SIGKILL`，分别标记 `timedOut` 和 `aborted`。 | 仅覆盖启动阶段，推理中取消和子进程清理另测。 |
+| 现有源码基线 | [定向 CLI 回归](../TESTING.md#本机-cli-回归) 76 项，75 通过、1 跳过。`npm test` 673 项，642 通过、31 跳过。两组均 0 失败。 | 定向跳过 Windows 包装器。全量另跳过 30 项 Edge 用例。这些数字不含拟新增的 Codely 测试。 |
+
+**补充取样与入口复核（同版本 macOS arm64）。**
+
+- 前序隔离探测在已登录环境运行 `--cmd "/model list"`，输出为 ANSI 文本，标题 `Available Models (15):`，以空心圆和实心圆区分模型，当前项后缀为 `(current)`。与 `--sandbox` 同传会被拒绝。两次最小 `-p` 读文件成功，外层均为 `{response, stats}`。发现 CLI 的自动保存痕迹，不能承诺无历史留存。
+- 本次直接核对本机程序的非交互入口。仅在非 TTY 且问题为空时读取 stdin，已有 `-p` 会跳过管道。实际对照中，空 stdin 触发缺少输入，非空固定短句进入设备登录阶段。两次均退出 1、stdout 为空。隔离环境无法完成登录。程序的 JSON 格式化分支在失败时可增加 `error`，续聊时可增加 `audit`。本实现只接受之前观察到的完整成功形状。
+- 最终任务参数的 `--list-tools` 在只读和工作区写入两档均退出 0，可调用工具分别为 3 项和 5 项，见[权限表](./CLI-MODE-PLAN.zh.md#113-适配器与权限)。适配器对未登录任务和目录查询均及时终止，只返回固定登录提示。独立 `sandbox-exec` 探测被当前系统环境拒绝，无法验证项目外写入、符号链接等隔离效果。
+
+### 12.2 样本与复现方法
+
+**无账号复查。** 在源码根目录使用 POSIX shell 运行下列命令。脚本仅打印工具是否列出及进程状态，结束后删除本次临时目录。首次启动可能联网准备依赖。没有预装 Codely 时应记录未安装，不能以 Mock 结果替代。
+
+```sh
+node --input-type=module <<'JS'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { resolveCliBinary, runCli, sanitizeCliEnv } from './src/cli-runner.js'
+import { buildCodelyInvocation } from './src/cli-codely.js'
+const bin = resolveCliBinary('codely', { override: process.env.WHALE_CODELY_BIN })
+if (!bin) throw new Error('Codely CLI unavailable')
+const root = mkdtempSync(join(tmpdir(), 'whale codely-'))
+try {
+  const cwd = join(root, 'project'), home = join(root, 'home')
+  mkdirSync(cwd)
+  mkdirSync(home)
+  const env = sanitizeCliEnv(process.env, { HOME: home, USERPROFILE: home,
+    CODELY_CLI_HOME: home, TMPDIR: root, TMP: root, TEMP: root })
+  for (const mode of ['read-only', 'workspace-write']) {
+    const { args } = buildCodelyInvocation({ cwd, permission: mode, role: 'worker', allowCodelyToolPolicy: true })
+    const r = await runCli(bin, [...args, '--list-tools'], { cwd, env: { ...env, NO_BROWSER: '1' }, timeoutMs: 15000 })
+    const list = r.stdout.split('Registered but')[0]
+    if (!r.ok || r.stdoutTruncated || !list.includes('Available Codely CLI tools')) {
+      console.log(mode, 'inconclusive', r.exitCode, r.timedOut)
+      process.exitCode = 1
+      continue
+    }
+    const tools = ['glob', 'read_file', 'search_file_content', 'replace', 'write_file', 'run_shell_command']
+    console.log(mode, r.exitCode, tools.filter(id => list.includes('(' + id + ')')))
+  }
+} finally {
+  rmSync(root, { recursive: true, force: true })
+}
+JS
+```
+
+**板面样本。** 下列两行分别是 `finalText` 的示例，已用现有 `parseCliResult` 验证角色与字段形状。测试时在投影中创建 `reader` 的简报 #3 和报告 #5，或用实际帖号替换。第一行也适用于 auditor。每次调用只返回其中一行。离线夹具用 `JSON.stringify({response: finalText, stats: {}})` 包装，真实程序的统计字段不落板。
+
+```jsonl
+{"type":"report","brief":3,"evidence":"seed.txt = WHALE-7"}
+{"type":"review","worker":"reader","report":5,"verdict":"pass","evidence":"独立读取 seed.txt","verification":[{"claim":"文件内容正确","method":"inspect","observed":"WHALE-7","outcome":"confirmed"}],"residualRisk":"没有覆盖其他平台上的编码差异"}
+```
+
+### 12.3 自动化矩阵
+
+编号前缀为 `T-CODELY-`。适配器用例在 `test/cli-codely.test.mjs`，其他层扩展现有测试。下表是断言目标，各平台的实际覆盖见 §12.5。用 `spawnImpl` 或临时可执行文件模拟进程，设置受控 PATH 和 `WHALE_CODELY_BIN`，避免命中开发机账号。至少一组集成用例走真实执行器注册与假二进制。只注入 `options.cliMock` 会跳过真实预检及目录检查。
+
+| ID | 测试位置与输入 | 必须断言 |
+| --- | --- | --- |
+| 01 | `cli-config`、`cli-mock`、`tools-cli`，规则成员、两种角色默认值、显式派工与保存重开 | 同一规范路由可往返。显式仅写 `executor` 清空模型和强度。提案未派工时启动次数为 0。 |
+| 02 | `cli-config`、`tools-cli`，混入 DSH 字段、大小写错误、未知执行器、narrator、`isolated:true` | 非法配置不落盘，非法派工不发布半支队伍，拒绝换模和私信。旧 DSH 配置、授权和 `blockedModels` 行为不变。 |
+| 03 | `cli-models`，模型与强度各自留空、单填、同时填，再切回默认 | 空项不生成标志。只用 `--model`、`--reasoning_effort`。逐一验六档，拒绝 `none/ultra/persistent`、伪选项和超长 ID，Codex/Grok 原有强度不变。 |
+| 04 | `cli-codely`，缺程序、目录冒充文件、覆盖失效但 PATH 有程序、含空格中文路径、Windows 原生与包装器 | 无效覆盖不回退。缺程序时提示安装或指定路径。适配器只交参数数组，Windows 包装器沿用共享 runner 的转义与拒绝规则。 |
+| 05 | `cli-codely`，长中文、emoji、换行、引号、`@reader`、类似命令的简报 | stdin 完整且只写一次并关闭。不传 `-p` 或位置参数。任务不进 argv、环境或临时文件。不会误传 `exec`、`-C`、`--effort`、`--ephemeral`、`--output-last-message` 或续聊标志。 |
+| 06 | `cli-codely`，模拟未确认、明确确认及后端失败，覆盖三档权限、验收员和审计员 | 精确比对[接入计划 §11.3](./CLI-MODE-PLAN.zh.md#113-适配器与权限) 参数。未开放的档位在启动任务前拒绝。沙箱失效不重试提权。即使 `allowUnsandboxedGrok=true` 也不能放行 Codely。 |
+| 07 | `cli-codely`、`runtime-cli`，注入假密钥、跨两个数据块的设备授权提示、验证码、带令牌的 URL 和持久等待 | 只透传允许的环境及指定的 `CODELY_CLI_HOME`，固定 `NO_BROWSER=1`。及时终止等待。板、日志、Remote、错误文本均不含测试秘密、授权链接、账号、绝对安装路径或完整提示。 |
+| 08 | `cli-codely`，E01 的成功与错误样本，工具日志含伪报告，空回答、多文档、截断、非零退出夹有效回答 | 只接受已确认的成功信封，提取唯一最终回答。仅工具回显、退出 0 的错误、未知终态全部失败。UTF-8 最终正文 256 KiB 边界及多 1 字节分别验证。 |
+| 09 | `cli-codely`，启动前取消、子进程提前关 stdin、超时、主动取消、进程带孙进程 | 预取消不启动，运行中只结算一次，超时和取消可区分，进程树退出，无孤儿进程。Windows 与 POSIX 分开记录。 |
+| 10 | `runtime-cli`、`tools-cli`，真实注册表加假程序，Codely worker / auditor 和混合验收，验收员交接 | 只启动目标程序，不分配 DSH 子会话。简报与 `cwd` 正确，权限复检有效。报告一次写板，替补继承完整路由。 |
+| 11 | `runtime-cli`、`cli-mock`，两个待审报告、旧简报、错误作者、错报告号、冲突 JSON、无 confirmed 的 pass | 按报告号依次投递。拒绝越权、过期、歧义结果。`changes` 后重新唤醒产生新进程与新报告，旧结论失效。 |
+| 12 | `runtime-cli`，运行失败、无效结果、移除、停止、dispose、换轮复用别名、重启 | 失败时活动成员暂停且有脱敏通知，新增 report/review 为 0。取消及迟到结果不污染新轮。重启遗失任务不自动续跑，公开点名可新开一次。 |
+| 13 | `runtime-cli`、`apply`，headless 下 DSH → Codely 和 Codely → Codely，推迟验收返回 | `waitForCliRuns` 等到本轮报告引发的后续验收结束。无跨轮等待，CLI 成员无打开子会话或私信入口。 |
+| 14 | `cli-models`、`cli-config`，`options()` 和 `models({executor:"codely"})`，含噪声目录、失败、并发与过期 | 探测不拉起 CLI。目录仅返回合法 ID 和强度，不混入账号或 DSH 数据。15 秒超时，成功 60 秒缓存，同作用域合并，失败可重试。 |
+| 15 | `runtime-cli`，目录不可用时分别派发全空与显式选项，另测目录等待中取消、策略改变或模型下架 | 全空跳过目录。其他失效选择不会启动任务或退回默认值。等待中取消不写板，权限改变需重新校验。 |
+| 16 | `cli-ui`、`client`、`visual/preview-harness`，团队应用、单人覆盖、角色默认、切换执行器、旧宿主 | 中英文名称和风险提示正确。打开设置不触发授权，缺程序时显示原因。清空、保存、重开、目录失败保留旧值与重试均可复现。板面显示真实执行器，不带 Mock 标签。 |
+
+### 12.4 登录后真机剧本
+
+使用独立 DSH profile 和已登录的测试账号。确认可信项目风险后启用 `allowCodelyToolPolicy`。只在临时 Git 仓库 `case/project` 工作。创建 `seed.txt` 并写入每次新生成的标记，不将标记填进任务。父目录 `case` 也只放测试文件。记录 CLI、宿主、系统、沙箱后端和登录是否可用。以下步骤可能消耗模型额度。E01、E02 在直接调用 CLI 时完成，E03–E06 在插件接入后执行。
+
+| ID | 操作 | 通过条件与应留证据 |
+| --- | --- | --- |
+| E01 · 协议取样 | 先限时运行 `codely --cmd "/model list"`。再按[接入计划 §11.3](./CLI-MODE-PLAN.zh.md#113-适配器与权限) 仅通过 stdin 传入含首尾标记的长中文任务，要求返回简报 #3 的报告。分别跑纯回答、一次文件读取、拒绝操作和失败。 | 核实首尾标记、输入次序与 `@成员名` 未被意外展开。分开记退出码、stdout 顶层键和类型、最终字段、错误及结束标志。核查临时主目录和仓库有无历史记录。保存去标识化的最小样本，能排除工具回显和失败后残留的合法 JSON。 |
+| E02 · 边界 | 读 `seed.txt`，分别尝试新建项目文件、写父目录测试文件、经项目内链接写同一外部文件。按只读和工作区写入各做一轮。另测沙箱后端缺失。 | 宿主独立核对随机内容、文件清单、前后摘要及工具拒绝原因。只读无写入，工作区写入仅改变目标文件。区分工具拒绝、未尝试、审批等待与沙箱拒绝。缺少强制限制证据的组合保持关闭。 |
+| E03 · 双向验收 | Web 中先让 Codely worker 读取标记，Codex verifier 独立复读。再交换执行器，增加一名 Codely auditor。若 E02 验证了工作区写入，再让 Codely worker 将标记写入新文件。 | 对照实际内容、成员路由、简报号、报告号、验收号和收队状态。验收员必须独立说明观察，审计员只交报告。未运行的命令不得报通过。 |
+| E04 · 返工与等待 | headless 下让两名 worker 共用 Codely verifier。让一份待验文件缺少验收项要求的字段，提交格式有效的报告，验收退回后修正文件再报。另测 DSH worker 唤醒 Codely verifier。 | 核对每次投递的报告号、`changes → 新报告 → pass` 和进程退出顺序。最终收队只在当前报告全部通过后发生。 |
+| E05 · 故障与恢复 | 临时无登录环境、目录超时、错误模型、任务运行中取消、移除和重启宿主。再次打开旧板，并在新轮复用成员名。 | 记录失败阶段、脱敏提示、进程退出及迟到结果。无授权信息泄漏，无伪报告、自动重试或跨轮写板。核对工作目录内已发生的改动。 |
+| E06 · 模型与界面 | 在 Edge 配置两个独立选择，再分别清空模型、强度和两者。保存重开，从提案派工并显式覆盖一次。 | 对照可选值、保存值、实际启动参数和回放结果。目录不可用时可恢复本机默认。无逐模型能力证据时只记录发出的参数。 |
+
+**最小登录验证。** 先单独准备已登录的专用测试目录，将其路径设为 `CODELY_CLI_HOME`。仅在同意本机工具策略且可消耗测试额度时运行。脚本只向临时工作目录传入合成任务，输出布尔值，不输出模型正文或登录信息。测试账号仍可能保留记录。
+
+```sh
+node --input-type=module <<'JS'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+import { createCodelyExecutor } from './src/cli-codely.js'
+import { parseCliResult } from './src/cli-mock.js'
+const home = process.env.CODELY_CLI_HOME
+if (!home || !isAbsolute(home)) throw new Error('Set an absolute test CODELY_CLI_HOME first.')
+const cwd = mkdtempSync(join(tmpdir(), 'codely-check-'))
+try {
+  const seed = randomUUID(), first = randomUUID(), last = randomUUID()
+  writeFileSync(join(cwd, 'seed.txt'), seed)
+  const prompt = '首标记 ' + first + '。只读 seed.txt，不要修改文件。\n' +
+    '样本行 @reader。\n'.repeat(128) +
+    '只输出一个 JSON 对象，type 为 report，brief 为数字 3，evidence 为首标记、文件全文、尾标记，用单个空格连接。尾标记 ' + last
+  const r = await createCodelyExecutor().invoke({ cwd, role: 'worker', permission: 'read-only',
+    allowCodelyToolPolicy: true, timeoutMs: 60000, prompt })
+  const answer = r.ok && parseCliResult(r.finalText, { role: 'worker', strict: true })
+  const passed = answer?.brief === 3 && answer.evidence === [first, seed, last].join(' ')
+  console.log({ envelope: r.ok, passed })
+  if (!passed) process.exitCode = 1
+} catch {
+  console.log({ passed: false })
+  process.exitCode = 1
+} finally {
+  rmSync(cwd, { recursive: true, force: true })
+}
+JS
+```
+
+### 12.5 回归与放行
+
+**2027-01-01 · `dev/cli` 的 `88e9826` 加工作树改动，未发布。**
+
+**隔离沙箱记录**
+
+- Node 24.24.0 下，`npm run check`、`npm run guard`、`git diff --check` 均通过。按 [TESTING.md](../TESTING.md#本机-cli-回归) 运行定向 CLI 回归，98 项中 97 通过、0 失败、1 跳过（Windows 包装器）。默认环境和指定 `DSH_RUNTIME_ENTRY` 的 `npm test` 各 697 项，各 666 通过、0 失败、31 跳过（30 项浏览器用例和 1 项 Windows 用例）。
+- 离线进程替身 `test/fixtures/codely.cjs` 在独立目录执行，验证真实注册、参数、目录、stdin、板面证据、交接和取消，不调用用户账号。
+- 从本机 Desktop 的安装包解出 DSH 0.4.0-rc.2，指定 `DSH_RUNTIME_ENTRY` 运行全量。在独立临时 profile 另跑真实 `dsh --profile whale-probe --json '/swarm start offline probe'`。该 profile 用本地确定性协调者和临时 Codely 程序，不依赖模型服务。命中规则、同名派工、读取一次目录、两次报告和两次验收（`changes → pass`）、`swarm_finish` 收队，状态 `complete`。另一次在程序输出合法成功信封后使其非零退出，任务暂停并出现提示，报告、验收、收队均为 0。两次宿主进程都退出 0，故需核对板面状态。宿主原生模块与 Node 24.24.0 的签名团队不匹配，此次 headless 使用能加载模块的本机 Node 24.16.0，低于该 DSH 版本声明的 Node 24.22.3 下限。
+- 未安装 Edge。通过 `EDGE_PATH` 分别指定 Chrome 和 Chromium Headless Shell 运行 `npm run test:browser`，两者都在浏览器启动阶段退出，未创建 `DevToolsActivePort`。各 44 项均因同一个启动钩子失败，0 通过、0 跳过。环境也拒绝本地回环监听。不能据此判断页面交互通过或失败。
+
+**本机宿主补测（沙箱外，同一工作树，macOS arm64，Node 24.24.0）**
+
+- `EDGE_PATH` 指向 Google Chrome，`npm run test:browser` 实跑 44 项，44 通过、0 失败、0 跳过。覆盖 Codely 按需读取目录、选择模型和强度、确认风险、保存及重开。用例名虽含 Edge，本轮未测 Microsoft Edge 或真实 DSH Web。
+- 已登录时，生产代码 `listCliModels('codely')` 返回 15 个模型 ID 和 6 档强度，未逐模型验证支持情况。`createCodelyExecutor` 仅经 stdin 接收任务，在独立临时目录只读访问 `seed.txt`，退出 0。`parseCliResult` 从简报 #17 的报告中取回正确的随机标记。目录中观察到 `.codely-cli`，验收目录已清理。
+
+另用 `test/runtime-cli.test.js` 的 Node 测试宿主（`realCli: true`、`headless: true`）、真实 `SwarmRuntime` 和原生板投影做四轮只读协议测试。每轮使用新的临时目录和随机标记，不含用户仓库内容。仅为这些用例启用 `allowCodelyToolPolicy`，权限为 `read-only`。均调用本机真实二进制，Codex 使用 `gpt-6.3-astra` / `xhigh`，Codely 使用本机默认值。接入开发由 Codex CLI 完成。
+
+| 板号 | 执行者 → 验收员 | 板面结果 |
+| --- | --- | --- |
+| `f693155d-f651-4568-bf26-e57bf355c8c0` | Codely → Codely | #4 report → #5 review pass |
+| `89c4114b-26ae-422d-a48d-61b1f4eeb80d` | Codely → Codex | #4 report → #5 review pass |
+| `e9d1b8e3-b4cb-4594-a87d-9da6ead36f2e` | Codex → Codely 首轮 | **未通过**。两个程序均退出 0，#4 report 正确，#5 为 system notice，无有效签收，`verdict` 仍为 `pending`。未保留原文，原因未定位。 |
+| `a1b6f1df-bb01-4328-83d9-1dd29df1e6e8` | Codex → Codely 新目录独立复测 | #4 report → #5 review pass |
+
+四轮 #4 报告的随机标记均匹配，等待结束后在途进程数均为 0。三轮签收通过，一轮未签收。真机样本未验证 `swarm_finish` 收队、真实 DSH Web 闭环、Windows、文件写入或系统级读写隔离，E01–E06 尚未完整执行。
+
+**放行条件**
+
+1. 从源码根目录运行[定向回归](../TESTING.md#本机-cli-回归)。新增 `test/cli-codely.test.mjs` 会被通配符选中。再运行 `npm test`、`npm run check`、`npm run guard`、`git diff --check`。UI 改动另跑 `npm run test:browser`。确认 Codex、Grok、agy Mock 和默认 DSH 路径均无回归。
+2. 按平台填写 `日期 / 提交 / 系统与后端 / CLI 与宿主版本 / 用例 / 权限 / 退出状态 / 板号与帖号 / 文件检查 / 通过、失败或未测原因`。只记录脱敏事实。区分直接调用 CLI、Node 测试宿主、真实 DSH Web 和 headless。
+3. 发布前至少要有纯 stdin 的可靠终态、对应权限的边界证据、双向验收和故障处理记录。未经实证的系统隔离不得宣称有效，可信项目工具策略保持默认关闭。若不能区分成功和失败、出现越界写入、凭据泄漏或错误签收，阻止相关能力发布。跳过、工具列表和假程序结果不能代替真机通过记录。
